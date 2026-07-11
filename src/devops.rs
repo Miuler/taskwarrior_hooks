@@ -112,14 +112,15 @@ pub fn get_active_workitem_ids() -> crate::Result<Vec<i64>> {
 }
 
 pub fn get_workitems_batch(ids: &[i64]) -> crate::Result<Value> {
-    let items_url = format!("https://dev.azure.com/{ORG}/_apis/wit/workitemsbatch?api-version=7.1&errorPolicy=Omit");
+    let items_url = format!("https://dev.azure.com/{ORG}/_apis/wit/workitemsbatch?api-version=7.1");
 
     let body = json!({
         "ids": ids,
         "fields": [
             "System.Id", "System.Title", "System.Tags", "System.TeamProject",
             "Microsoft.VSTS.Scheduling.DueDate"
-        ]
+        ],
+        "errorPolicy": "Omit"
     });
     let (_, items_res) = send(Method::POST, &items_url, "application/json", body.to_string())?;
     Ok(items_res)
