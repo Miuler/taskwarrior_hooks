@@ -829,6 +829,93 @@ pub fn validate_tasks_existence() -> crate::Result<()> {
     Ok(())
 }
 
+/// Reenvía/recrea las tareas especificadas en Azure DevOps y actualiza sus anotaciones y UDA localmente
+pub fn resend_tasks_to_ado(identifiers: Vec<String>) -> crate::Result<()> {
+    use std::io::Write;
+
+    if identifiers.is_empty() {
+        return Err("Debes proporcionar al menos un ID local, UUID o ID de ADO.".into());
+    }
+
+    eprintln!("Exportando tareas seleccionadas desde Taskwarrior...");
+    let mut cmd = Command::new("task");
+    for id in &identifiers {
+        cmd.arg(id);
+    }
+    cmd.arg("export");
+    let output = cmd.output()?;
+
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Error exportando tareas: {err}").into());
+    }
+
+    let json_str = String::from_utf8_lossy(&output.stdout);
+    let tasks: Vec<Value> = serde_json::from_str(&json_str)?;
+
+    if tasks.is_empty() {
+        println!("No se encontraron tareas en Taskwarrior con los identificadores proporcionados.");
+        return Ok(());
+    }
+
+    let mut updated_tasks = Vec::new();
+
+    for mut task in tasks {
+        let desc = task.get("description").and_then(|d| d.as_str()).unwrap_or("");
+        let local_id = task.get("id").and_then(|id| id.as_i64()).unwrap_or(0);
+        
+        eprintln!("Reenviando tarea local ID {local_id} ('{desc}') a ADO...");
+
+        // Desvincular de ADO actual
+        unlink_task_from_ado(&mut task);
+
+        // Volver a agregar el tag 'devops' para que sepa que está vinculada a ADO
+        if let Some(tags) = task.get_mut("tags").and_then(|t| t.as_array_mut()) {
+            if !tags.iter().any(|t| t.as_str() == Some("devops")) {
+                tags.push(json!("devops"));
+            }
+        } else {
+            task["tags"] = json!(["devops"]);
+        }
+
+        // Volver a crearla en ADO
+        match create_in_ado(task) {
+            Ok(new_task) => {
+                let new_id = get_ado_id(&new_task);
+                println!("✓ Tarea ID {local_id} recreada exitosamente en ADO con el ID: {new_id}");
+                updated_tasks.push(new_task);
+            }
+            Err(err) => {
+                eprintln!("✗ Error recreando tarea ID {local_id} en ADO: {err}");
+            }
+        }
+    }
+
+    if !updated_tasks.is_empty() {
+        eprintln!("Guardando cambios de {} tarea(s) en Taskwarrior...", updated_tasks.len());
+        let mut child = Command::new("task")
+            .arg("import")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            let json_input = serde_json::to_string(&updated_tasks)?;
+            stdin.write_all(json_input.as_bytes())?;
+        }
+
+        let output = child.wait_with_output()?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("Error importando tareas en Taskwarrior: {err}").into());
+        }
+        println!("Todas las tareas seleccionadas fueron procesadas y actualizadas en Taskwarrior.");
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

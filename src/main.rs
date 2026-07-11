@@ -94,6 +94,11 @@ enum DevopsSubcommand {
     Regularize,
     /// Validar la existencia de los tickets de ADO vinculados en Taskwarrior
     Validate,
+    /// Reenviar/recrear tareas de Taskwarrior en Azure DevOps por sus IDs/UUIDs
+    Resend {
+        /// IDs o UUIDs de las tareas a reenviar
+        ids: Vec<String>,
+    },
 }
 
 fn read_stdin() -> String {
@@ -182,6 +187,9 @@ fn main() {
             }
             DevopsSubcommand::Validate => {
                 crate::taskwarrior_hooks::validate_tasks_existence()
+            }
+            DevopsSubcommand::Resend { ids } => {
+                crate::taskwarrior_hooks::resend_tasks_to_ado(ids)
             }
         },
         Command::TaskOnModify => {
