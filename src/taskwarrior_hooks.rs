@@ -754,6 +754,81 @@ pub fn regularize_tasks() -> crate::Result<()> {
     Ok(())
 }
 
+/// Valida si las tareas locales que tienen un ID de ADO siguen existiendo en la plataforma de Azure DevOps
+pub fn validate_tasks_existence() -> crate::Result<()> {
+    eprintln!("Exportando tareas locales de Taskwarrior...");
+    let output = Command::new("task")
+        .arg("export")
+        .output()?;
+
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Failed to run task export: {err}").into());
+    }
+
+    let json_str = String::from_utf8_lossy(&output.stdout);
+    let tasks: Vec<Value> = serde_json::from_str(&json_str)?;
+
+    // Agrupar tareas por su ID de ADO (filtrando las eliminadas)
+    let mut ado_to_tw: std::collections::HashMap<i64, Vec<Value>> = std::collections::HashMap::new();
+    for task in &tasks {
+        let status = task.get("status").and_then(|s| s.as_str()).unwrap_or("");
+        if status == "deleted" {
+            continue;
+        }
+        let id = get_ado_id(task);
+        if id >= 0 {
+            ado_to_tw.entry(id).or_default().push(task.clone());
+        }
+    }
+
+    if ado_to_tw.is_empty() {
+        println!("No hay tareas activas o completadas en Taskwarrior vinculadas a Azure DevOps.");
+        return Ok(());
+    }
+
+    let ado_ids: Vec<i64> = ado_to_tw.keys().cloned().collect();
+    eprintln!("Verificando {} tickets en Azure DevOps...", ado_ids.len());
+
+    let batch_res = crate::devops::get_workitems_batch(&ado_ids)?;
+    let items = batch_res["value"].as_array().ok_or("No se pudo parsear el resultado de ADO")?;
+
+    let mut existing_ids = std::collections::HashSet::new();
+    for item in items {
+        if let Some(id) = item["id"].as_i64() {
+            existing_ids.insert(id);
+        }
+    }
+
+    let mut missing_tasks = Vec::new();
+    for id in &ado_ids {
+        if !existing_ids.contains(id) {
+            if let Some(tw_tasks) = ado_to_tw.get(id) {
+                for t in tw_tasks {
+                    missing_tasks.push((id, t.clone()));
+                }
+            }
+        }
+    }
+
+    if missing_tasks.is_empty() {
+        println!("✓ Éxito: Todos los tickets vinculados existen en Azure DevOps.");
+        return Ok(());
+    }
+
+    println!("\n¡Atención! Se encontraron {} tareas cuyos tickets en ADO han sido eliminados o no existen:", missing_tasks.len());
+    println!("| ID de ADO | ID local | Estado | Descripción |");
+    println!("|-----------|----------|--------|-------------|");
+    for (ado_id, task) in missing_tasks {
+        let local_id = task.get("id").and_then(|id| id.as_i64()).unwrap_or(0);
+        let status = task.get("status").and_then(|s| s.as_str()).unwrap_or("");
+        let desc = task.get("description").and_then(|d| d.as_str()).unwrap_or("");
+        println!("| {:<9} | {:<8} | {:<6} | {:<50} |", ado_id, local_id, status, desc);
+    }
+    println!("\nNota: Si editas cualquiera de estas tareas locales, el hook 'on-modify' detectará que no existen en ADO y las volverá a crear automáticamente.");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

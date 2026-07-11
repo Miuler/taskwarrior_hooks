@@ -112,7 +112,7 @@ pub fn get_active_workitem_ids() -> crate::Result<Vec<i64>> {
 }
 
 pub fn get_workitems_batch(ids: &[i64]) -> crate::Result<Value> {
-    let items_url = format!("https://dev.azure.com/{ORG}/_apis/wit/workitemsbatch?api-version=7.1");
+    let items_url = format!("https://dev.azure.com/{ORG}/_apis/wit/workitemsbatch?api-version=7.1&errorPolicy=Omit");
 
     let body = json!({
         "ids": ids,

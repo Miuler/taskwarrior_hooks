@@ -92,6 +92,8 @@ enum DevopsSubcommand {
     },
     /// Regularizar tareas locales sincronizando las anotaciones y el UDA 'ado_id'
     Regularize,
+    /// Validar la existencia de los tickets de ADO vinculados en Taskwarrior
+    Validate,
 }
 
 fn read_stdin() -> String {
@@ -177,6 +179,9 @@ fn main() {
             }
             DevopsSubcommand::Regularize => {
                 crate::taskwarrior_hooks::regularize_tasks()
+            }
+            DevopsSubcommand::Validate => {
+                crate::taskwarrior_hooks::validate_tasks_existence()
             }
         },
         Command::TaskOnModify => {
