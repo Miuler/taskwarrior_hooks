@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::process::Command;
-use log::{error, info};
+use log::info;
 
 /// Formatea una fecha en formato Taskwarrior (ej. 20260711T073236Z) a formato ADO (2026-07-11T07:32:36Z)
 pub fn format_due(due: &str) -> String {
@@ -420,6 +420,32 @@ pub fn on_modify(raw_input: &str) -> crate::Result<()> {
     Ok(())
 }
 
+/// Obtiene todos los IDs de ADO registrados en las tareas de Taskwarrior
+pub fn get_taskwarrior_ado_ids() -> crate::Result<std::collections::HashSet<i64>> {
+    let output = Command::new("task")
+        .arg("export")
+        .output()?;
+
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Failed to run task export: {err}").into());
+    }
+
+    let json_str = String::from_utf8_lossy(&output.stdout);
+    let tasks: Vec<Value> = serde_json::from_str(&json_str)?;
+    let mut ado_ids = std::collections::HashSet::new();
+
+    for task in tasks {
+        if let Some(annotations) = task.get("annotations").and_then(|a| a.as_array()) {
+            let id = get_ado_id_from_annotations(annotations);
+            if id >= 0 {
+                ado_ids.insert(id);
+            }
+        }
+    }
+    Ok(ado_ids)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,5 +506,11 @@ mod tests {
             "annotations": [{"description": "Some other annotation"}]
         });
         assert!(!has_in_ado(&task_without));
+    }
+
+    #[test]
+    fn test_get_taskwarrior_ado_ids() {
+        let result = get_taskwarrior_ado_ids();
+        assert!(result.is_ok());
     }
 }

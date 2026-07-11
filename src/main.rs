@@ -42,6 +42,9 @@ enum DevopsSubcommand {
         /// Mostrar cada item en formato transpuesto (clave-valor) para detalle completo
         #[arg(short, long)]
         transposed: bool,
+        /// Excluir tareas que ya están importadas en Taskwarrior (tienen ADO ID anotado)
+        #[arg(short = 'e', long = "exclude-tw")]
+        exclude_tw: bool,
         /// Verbose
         #[arg(short, long)]
         verbose: bool,
@@ -128,7 +131,7 @@ fn main() {
 
     let result = match cli.command {
         Command::Devops { subcommand } => match subcommand {
-            DevopsSubcommand::Ls { id, long, transposed, verbose } => lsdevops(id, long, transposed, verbose),
+            DevopsSubcommand::Ls { id, long, transposed, exclude_tw, verbose } => lsdevops(id, long, transposed, exclude_tw, verbose),
             DevopsSubcommand::New { titulo, descripcion, asignado, tags, due_date, rel_ids, verbose } => {
                 newdevops(&titulo, &descripcion, &asignado, &tags, &due_date, &rel_ids, verbose)
                     .map(|val| {

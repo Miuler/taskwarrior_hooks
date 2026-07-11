@@ -59,14 +59,23 @@ impl WorkItem {
     }
 }
 
-pub fn lsdevops(id: Option<i64>, long: bool, transposed: bool, verbose: bool) -> crate::Result<()> {
+pub fn lsdevops(id: Option<i64>, long: bool, transposed: bool, exclude_tw: bool, verbose: bool) -> crate::Result<()> {
     match id {
-        Some(id) => lsdevops_by_id(&[id], true, true, verbose),
-        None => lsdevops_all(long, transposed, verbose),
+        Some(id) => {
+            if exclude_tw {
+                let tw_ids = crate::taskwarrior_hooks::get_taskwarrior_ado_ids()?;
+                if tw_ids.contains(&id) {
+                    eprintln!("Work item {id} ya está en Taskwarrior (excluido).");
+                    return Ok(());
+                }
+            }
+            lsdevops_by_id(&[id], true, true, verbose)
+        }
+        None => lsdevops_all(long, transposed, exclude_tw, verbose),
     }
 }
 
-pub fn lsdevops_all(long: bool, transposed: bool, verbose: bool) -> crate::Result<()> {
+pub fn lsdevops_all(long: bool, transposed: bool, exclude_tw: bool, verbose: bool) -> crate::Result<()> {
     let query_url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/wiql?api-version=7.1");
 
     let wiql = "SELECT [System.Id] FROM WorkItems \
@@ -82,10 +91,15 @@ pub fn lsdevops_all(long: bool, transposed: bool, verbose: bool) -> crate::Resul
         eprintln!("response: {res}");
     }
 
-    let ids: Vec<i64> = res["workItems"]
+    let mut ids: Vec<i64> = res["workItems"]
         .as_array()
         .map(|items| items.iter().filter_map(|wi| wi["id"].as_i64()).collect())
         .unwrap_or_default();
+
+    if exclude_tw {
+        let tw_ids = crate::taskwarrior_hooks::get_taskwarrior_ado_ids()?;
+        ids.retain(|id| !tw_ids.contains(id));
+    }
 
     if !ids.is_empty() {
         lsdevops_by_id(&ids, transposed, long, verbose)?;
