@@ -82,7 +82,7 @@ pub fn lsdevops(id: Option<i64>, long: bool, transposed: bool, exclude_tw: bool,
             if exclude_tw {
                 let tw_ids = crate::taskwarrior_hooks::get_taskwarrior_ado_ids()?;
                 if tw_ids.contains(&id) {
-                    eprintln!("Work item {id} ya está en Taskwarrior (excluido).");
+                    info!("Work item {id} ya está en Taskwarrior (excluido).");
                     return Ok(());
                 }
             }
@@ -153,7 +153,7 @@ pub fn lsdevops_by_id(ids: &[i64], transposed: bool, long: bool, verbose: bool) 
     });
     let (_, items_res) = send(Method::POST, &items_url, "application/json", body.to_string())?;
     if verbose {
-        eprintln!("response: {items_res}");
+        info!("response: {items_res}");
     }
 
     let full_data: Vec<WorkItem> = items_res["value"]
@@ -259,7 +259,7 @@ pub fn newdevops(
 
     // Diagnóstico por stderr para no corromper el stdout que consume Taskwarrior
     if verbose {
-        eprintln!("Creando tarea: {titulo} y asignando a {asignado}...");
+        info!("Creando tarea: {titulo} y asignando a {asignado}...");
     }
     info!("body: {:?}", body);
 
@@ -267,7 +267,7 @@ pub fn newdevops(
 
     let res = if status < 200 || status >= 300 {
         if !rel_ids.is_empty() {
-            eprintln!("Warning: Failed to create task with relations (status {}). Retrying without relations...", status);
+            info!("Warning: Failed to create task with relations (status {}). Retrying without relations...", status);
             body.retain(|item| {
                 item.get("path").and_then(|p| p.as_str()) != Some("/relations/-")
             });
@@ -283,7 +283,7 @@ pub fn newdevops(
         res
     };
     if verbose {
-        eprintln!("response: {res}");
+        info!("response: {res}");
     }
 
     let summary = json!({
@@ -306,10 +306,10 @@ pub fn updatestatedevops(id: i64, estado: &str) -> crate::Result<Value> {
 
     let body = json!([{"op": "add", "path": "/fields/System.State", "value": estado}]);
 
-    eprintln!("Actualizando ADO ID {id} al estado: {estado}...");
+    info!("Actualizando ADO ID {id} al estado: {estado}...");
 
     let (status, res) = send(Method::PATCH, &url, "application/json-patch+json", body.to_string())?;
-    eprintln!("response: {res}");
+    info!("response: {res}");
 
     if is_workitem_deleted_response(status, &res) {
         return Err("ADO_WORKITEM_DELETED".into());
@@ -354,7 +354,7 @@ pub fn updatedevops(id: i64, titulo: &str, descripcion: &str, tags: &str, due_da
     info!("body: {:?}", body);
 
     let (status, res) = send(Method::PATCH, &url, "application/json-patch+json", Value::Array(body).to_string())?;
-    eprintln!("response: {res}");
+    info!("response: {res}");
 
     if is_workitem_deleted_response(status, &res) {
         return Err("ADO_WORKITEM_DELETED".into());
@@ -376,11 +376,11 @@ pub fn addhistorydevops(id: i64, history: &str) -> crate::Result<Value> {
     let url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workItems/{id}/comments?api-version=7.1-preview.3");
     let json_body = json!({"text": history}).to_string();
 
-    eprintln!("url: {url}");
-    eprintln!("json_body: {json_body}");
+    info!("url: {url}");
+    info!("json_body: {json_body}");
 
     let (status, res) = send(Method::POST, &url, "application/json", json_body)?;
-    eprintln!("response: {res}");
+    info!("response: {res}");
 
     if is_workitem_deleted_response(status, &res) {
         return Err("ADO_WORKITEM_DELETED".into());

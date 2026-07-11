@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 use std::io::{self, Read};
 use indicatif::MultiProgress;
 use indicatif_log_bridge::LogWrapper;
+use log::{error, info};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -154,7 +155,7 @@ fn main() {
                 newdevops(&titulo, &descripcion, &asignado, &tags, &due_date, &rel_ids, verbose)
                     .map(|val| {
                         if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-                            println!("{pretty}");
+                            info!("{pretty}");
                         }
                     })
             }
@@ -162,7 +163,7 @@ fn main() {
                 updatestatedevops(id, &estado)
                     .map(|val| {
                         if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-                            println!("{pretty}");
+                            info!("{pretty}");
                         }
                     })
             }
@@ -170,7 +171,7 @@ fn main() {
                 updatedevops(id, &titulo, &descripcion, &tags, &due_date, &[])
                     .map(|val| {
                         if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-                            println!("{pretty}");
+                            info!("{pretty}");
                         }
                     })
             }
@@ -201,7 +202,7 @@ fn main() {
                 addhistorydevops(id, &history)
                     .map(|val| {
                         if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-                            println!("{pretty}");
+                            info!("{pretty}");
                         }
                     })
             }
@@ -209,7 +210,7 @@ fn main() {
     };
 
     if let Err(err) = result {
-        eprintln!("error: {err}");
+        error!("error: {err}");
         std::process::exit(1);
     }
 }

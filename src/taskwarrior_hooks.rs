@@ -113,7 +113,7 @@ pub fn get_depends_ids(ids: &[Value]) -> Vec<String> {
                     }
                 }
                 Err(e) => {
-                    eprintln!("Warning: Failed to export dependent task {id_str}: {e}");
+                    info!("Warning: Failed to export dependent task {id_str}: {e}");
                 }
             }
         }
@@ -204,7 +204,7 @@ pub fn has_in_ado(task: &Value) -> bool {
 
 /// Crea o actualiza una tarea en Azure DevOps
 pub fn create_or_update_in_ado(task: &Value, ado_id: Option<i64>) -> crate::Result<Value> {
-    eprintln!("create_or_update_in_ado");
+    info!("create_or_update_in_ado");
     let ado_tags = build_ado_tags(task);
     let ado_due = if let Some(due) = task.get("due").and_then(|d| d.as_str()) {
         format_due(due)
@@ -250,8 +250,8 @@ pub fn create_in_ado(mut task: Value) -> crate::Result<Value> {
             Ok(task)
         }
         Err(err) => {
-            eprintln!("{err}");
-            eprintln!("Error: No se pudo contactar a Azure DevOps para crear la tarea.");
+            info!("{err}");
+            info!("Error: No se pudo contactar a Azure DevOps para crear la tarea.");
             Err(err)
         }
     }
@@ -266,7 +266,7 @@ pub fn update_in_ado(new_task: &Value, original_task: &Value) -> crate::Result<(
     info!("In ADO?: {in_ado}");
 
     if in_ado {
-        eprintln!("Esta en ADO, comprobando si cambio la descripcion o la fecha");
+        info!("Esta en ADO, comprobando si cambio la descripcion o la fecha");
         let desc_changed = original_task.get("description") != new_task.get("description");
         let due_changed = original_task.get("due") != new_task.get("due");
         let annotations_changed = original_task.get("annotations") != new_task.get("annotations");
@@ -276,7 +276,7 @@ pub fn update_in_ado(new_task: &Value, original_task: &Value) -> crate::Result<(
         if desc_changed || due_changed || annotations_changed || tags_changed || depends_changed {
             create_or_update_in_ado(new_task, Some(ado_id))?;
         } else {
-            eprintln!("NO SE ENCONTRARON CAMBIOS");
+            info!("NO SE ENCONTRARON CAMBIOS");
         }
     }
     Ok(())
@@ -326,7 +326,7 @@ pub fn update_in_ado_status(task_to_return: &Value, was_active: bool, is_active:
 pub fn update_in_ado_add_history(task_to_return: &Value, original_task: &Value) -> crate::Result<()> {
     if let Some(annotations) = task_to_return.get("annotations").and_then(|a| a.as_array()) {
         let ado_id = get_ado_id_from_annotations(annotations);
-        eprintln!("ado_id: {ado_id}");
+        info!("ado_id: {ado_id}");
         if ado_id < 0 {
             return Ok(());
         }
@@ -340,7 +340,7 @@ pub fn update_in_ado_add_history(task_to_return: &Value, original_task: &Value) 
         for ann in annotations {
             if let Some(desc) = ann.get("description").and_then(|d| d.as_str()) {
                 let exist = annotation_exists_or_is_ado(orig_annotations, desc);
-                eprintln!("exist or is ADO: {exist} | desc: {desc}");
+                info!("exist or is ADO: {exist} | desc: {desc}");
                 if !exist {
                     crate::devops::addhistorydevops(ado_id, desc)?;
                 }
@@ -356,9 +356,9 @@ pub fn on_add(raw_input: &str) -> crate::Result<()> {
         return Ok(());
     }
     let task: Value = serde_json::from_str(raw_input)?;
-    eprintln!("# ============================================");
-    eprintln!("{}", serde_json::to_string_pretty(&task)?);
-    eprintln!("# ============================================");
+    info!("# ============================================");
+    info!("{}", serde_json::to_string_pretty(&task)?);
+    info!("# ============================================");
 
     let has_devops = if let Some(tags) = task.get("tags").and_then(|t| t.as_array()) {
         tags.iter().any(|t| t.as_str() == Some("devops"))
@@ -369,12 +369,12 @@ pub fn on_add(raw_input: &str) -> crate::Result<()> {
     let already_has_ado = get_ado_id(&task) >= 0;
 
     if !has_devops || already_has_ado {
-        println!("{}", serde_json::to_string(&task)?);
+        info!("{}", serde_json::to_string(&task)?);
         return Ok(());
     }
 
     let final_task = create_in_ado(task)?;
-    println!("{}", serde_json::to_string(&final_task)?);
+    info!("{}", serde_json::to_string(&final_task)?);
     Ok(())
 }
 
@@ -407,7 +407,7 @@ pub fn on_modify(raw_input: &str) -> crate::Result<()> {
     let lines: Vec<&str> = raw_input.lines().filter(|l| !l.trim().is_empty()).collect();
     if lines.len() < 2 {
         if let Some(&last_line) = lines.last() {
-            println!("{last_line}");
+            info!("{last_line}");
         }
         return Ok(());
     }
@@ -415,11 +415,11 @@ pub fn on_modify(raw_input: &str) -> crate::Result<()> {
     let original_task: Value = serde_json::from_str(lines[0])?;
     let modified_task: Value = serde_json::from_str(lines[1])?;
 
-    eprintln!("# ORIGINAL ==============================================");
-    eprintln!("{}", serde_json::to_string_pretty(&original_task)?);
-    eprintln!("# MODIFICADO ============================================");
-    eprintln!("{}", serde_json::to_string_pretty(&modified_task)?);
-    eprintln!("# =======================================================");
+    info!("# ORIGINAL ==============================================");
+    info!("{}", serde_json::to_string_pretty(&original_task)?);
+    info!("# MODIFICADO ============================================");
+    info!("{}", serde_json::to_string_pretty(&modified_task)?);
+    info!("# =======================================================");
 
     let mut new_task = modified_task.clone();
 
@@ -427,18 +427,18 @@ pub fn on_modify(raw_input: &str) -> crate::Result<()> {
     let mod_has_devops = has_in_ado(&new_task);
 
     if mod_has_devops {
-        eprintln!("La tarea esta en la web de devops");
+        info!("La tarea esta en la web de devops");
 
         if !orig_has_devops {
-            eprintln!("--- LOGIC 1: CREATE IN ADO ---");
+            info!("--- LOGIC 1: CREATE IN ADO ---");
             match create_in_ado(new_task.clone()) {
                 Ok(t) => {
                     new_task = t;
                 }
                 Err(e) if e.to_string() == "ADO_WORKITEM_DELETED" => {
-                    eprintln!("ADVERTENCIA: El work item no existe en ADO. Desvinculando la tarea localmente...");
+                    info!("ADVERTENCIA: El work item no existe en ADO. Desvinculando la tarea localmente...");
                     unlink_task_from_ado(&mut new_task);
-                    println!("{}", serde_json::to_string(&new_task)?);
+                    info!("{}", serde_json::to_string(&new_task)?);
                     return Ok(());
                 }
                 Err(e) => {
@@ -479,7 +479,7 @@ pub fn on_modify(raw_input: &str) -> crate::Result<()> {
                         .and_then(|a| a.as_array())
                         .unwrap_or(&empty_vec);
                     let old_id = get_ado_id_from_annotations(annotations_array);
-                    eprintln!("El work item {} no existe en ADO. Recreando la tarea en ADO...", old_id);
+                    info!("El work item {} no existe en ADO. Recreando la tarea en ADO...", old_id);
                     
                     // 1. Limpiar las anotaciones antiguas de ADO para evitar duplicados
                     unlink_task_from_ado(&mut new_task);
@@ -502,7 +502,7 @@ pub fn on_modify(raw_input: &str) -> crate::Result<()> {
         }
     }
 
-    println!("{}", serde_json::to_string(&new_task)?);
+    info!("{}", serde_json::to_string(&new_task)?);
     Ok(())
 }
 
@@ -542,10 +542,10 @@ pub fn import_missing_tasks(target_ids: Option<Vec<i64>>) -> crate::Result<()> {
     let missing_ids = match target_ids {
         Some(ids) if !ids.is_empty() => ids,
         _ => {
-            eprintln!("Buscando tareas pendientes en Azure DevOps...");
+            info!("Buscando tareas pendientes en Azure DevOps...");
             let ado_ids = crate::devops::get_active_workitem_ids()?;
             if ado_ids.is_empty() {
-                println!("No hay tareas activas en Azure DevOps.");
+                info!("No hay tareas activas en Azure DevOps.");
                 return Ok(());
             }
 
@@ -553,14 +553,14 @@ pub fn import_missing_tasks(target_ids: Option<Vec<i64>>) -> crate::Result<()> {
             let filtered: Vec<i64> = ado_ids.into_iter().filter(|id| !tw_ids.contains(id)).collect();
 
             if filtered.is_empty() {
-                println!("No hay tareas nuevas para importar. Todas ya están en Taskwarrior.");
+                info!("No hay tareas nuevas para importar. Todas ya están en Taskwarrior.");
                 return Ok(());
             }
             filtered
         }
     };
 
-    eprintln!("Importando {} tarea(s) desde Azure DevOps...", missing_ids.len());
+    info!("Importando {} tarea(s) desde Azure DevOps...", missing_ids.len());
 
     let batch_res = crate::devops::get_workitems_batch(&missing_ids)?;
     let items = batch_res["value"].as_array().ok_or("No se pudo parsear el resultado de ADO")?;
@@ -632,8 +632,8 @@ pub fn import_missing_tasks(target_ids: Option<Vec<i64>>) -> crate::Result<()> {
     let output = child.wait_with_output()?;
     if output.status.success() {
         let stdout_str = String::from_utf8_lossy(&output.stdout);
-        println!("{stdout_str}");
-        println!("Importación completada con éxito.");
+        info!("{stdout_str}");
+        info!("Importación completada con éxito.");
     } else {
         let stderr_str = String::from_utf8_lossy(&output.stderr);
         return Err(format!("Error al ejecutar task import: {stderr_str}").into());
@@ -648,7 +648,7 @@ pub fn import_missing_tasks(target_ids: Option<Vec<i64>>) -> crate::Result<()> {
 pub fn regularize_tasks() -> crate::Result<()> {
     use std::io::Write;
 
-    eprintln!("Exportando tareas de Taskwarrior...");
+    info!("Exportando tareas de Taskwarrior...");
     let output = Command::new("task")
         .arg("export")
         .output()?;
@@ -692,7 +692,7 @@ pub fn regularize_tasks() -> crate::Result<()> {
         if ann_id >= 0 && uda_id < 0 {
             task["ado_id"] = json!(ann_id.to_string());
             modified = true;
-            eprintln!("Tarea '{}': Agregando UDA 'ado_id' = {}", task["description"], ann_id);
+            info!("Tarea '{}': Agregando UDA 'ado_id' = {}", task["description"], ann_id);
         }
 
         // Caso 2: Tiene UDA pero no las anotaciones (o le faltan)
@@ -716,7 +716,7 @@ pub fn regularize_tasks() -> crate::Result<()> {
                 let ado_link = format!("https://dev.azure.com/{}/{}/_workitems/edit/{}", crate::devops::ORG, crate::devops::PROJECT, final_id);
                 add_annotations(&mut task, final_id, &ado_link);
                 modified = true;
-                eprintln!("Tarea '{}': Agregando anotaciones de ADO para ID {}", task["description"], final_id);
+                info!("Tarea '{}': Agregando anotaciones de ADO para ID {}", task["description"], final_id);
             }
         }
 
@@ -726,11 +726,11 @@ pub fn regularize_tasks() -> crate::Result<()> {
     }
 
     if modified_tasks.is_empty() {
-        println!("Todas las tareas están correctamente regularizadas. No se requiere acción.");
+        info!("Todas las tareas están correctamente regularizadas. No se requiere acción.");
         return Ok(());
     }
 
-    eprintln!("Actualizando {} tarea(s) en Taskwarrior...", modified_tasks.len());
+    info!("Actualizando {} tarea(s) en Taskwarrior...", modified_tasks.len());
 
     let mut child = Command::new("task")
         .arg("import")
@@ -750,13 +750,13 @@ pub fn regularize_tasks() -> crate::Result<()> {
         return Err(format!("Error importando tareas regularizadas: {err}").into());
     }
 
-    println!("Regularización completada exitosamente.");
+    info!("Regularización completada exitosamente.");
     Ok(())
 }
 
 /// Valida si las tareas locales que tienen un ID de ADO siguen existiendo en la plataforma de Azure DevOps
 pub fn validate_tasks_existence() -> crate::Result<()> {
-    eprintln!("Exportando tareas locales de Taskwarrior...");
+    info!("Exportando tareas locales de Taskwarrior...");
     let output = Command::new("task")
         .arg("export")
         .output()?;
@@ -783,12 +783,12 @@ pub fn validate_tasks_existence() -> crate::Result<()> {
     }
 
     if ado_to_tw.is_empty() {
-        println!("No hay tareas activas en Taskwarrior vinculadas a Azure DevOps.");
+        info!("No hay tareas activas en Taskwarrior vinculadas a Azure DevOps.");
         return Ok(());
     }
 
     let ado_ids: Vec<i64> = ado_to_tw.keys().cloned().collect();
-    eprintln!("Verificando {} tickets en Azure DevOps...", ado_ids.len());
+    info!("Verificando {} tickets en Azure DevOps...", ado_ids.len());
 
     let batch_res = crate::devops::get_workitems_batch(&ado_ids)?;
     let items = batch_res["value"].as_array().ok_or("No se pudo parsear el resultado de ADO")?;
@@ -812,20 +812,20 @@ pub fn validate_tasks_existence() -> crate::Result<()> {
     }
 
     if missing_tasks.is_empty() {
-        println!("✓ Éxito: Todos los tickets vinculados existen en Azure DevOps.");
+        info!("✓ Éxito: Todos los tickets vinculados existen en Azure DevOps.");
         return Ok(());
     }
 
-    println!("\n¡Atención! Se encontraron {} tareas cuyos tickets en ADO han sido eliminados o no existen:", missing_tasks.len());
-    println!("| ID de ADO | ID local | Estado | Descripción |");
-    println!("|-----------|----------|--------|-------------|");
+    info!("\n¡Atención! Se encontraron {} tareas cuyos tickets en ADO han sido eliminados o no existen:", missing_tasks.len());
+    info!("| ID de ADO | ID local | Estado | Descripción |");
+    info!("|-----------|----------|--------|-------------|");
     for (ado_id, task) in missing_tasks {
         let local_id = task.get("id").and_then(|id| id.as_i64()).unwrap_or(0);
         let status = task.get("status").and_then(|s| s.as_str()).unwrap_or("");
         let desc = task.get("description").and_then(|d| d.as_str()).unwrap_or("");
-        println!("| {:<9} | {:<8} | {:<6} | {:<50} |", ado_id, local_id, status, desc);
+        info!("| {:<9} | {:<8} | {:<6} | {:<50} |", ado_id, local_id, status, desc);
     }
-    println!("\nNota: Si editas cualquiera de estas tareas locales, el hook 'on-modify' detectará que no existen en ADO y las volverá a crear automáticamente.");
+    info!("\nNota: Si editas cualquiera de estas tareas locales, el hook 'on-modify' detectará que no existen en ADO y las volverá a crear automáticamente.");
     Ok(())
 }
 
@@ -837,7 +837,7 @@ pub fn resend_tasks_to_ado(identifiers: Vec<String>) -> crate::Result<()> {
         return Err("Debes proporcionar al menos un ID local, UUID o ID de ADO.".into());
     }
 
-    eprintln!("Exportando tareas seleccionadas desde Taskwarrior...");
+    info!("Exportando tareas seleccionadas desde Taskwarrior...");
     let mut cmd = Command::new("task");
     for id in &identifiers {
         cmd.arg(id);
@@ -854,7 +854,7 @@ pub fn resend_tasks_to_ado(identifiers: Vec<String>) -> crate::Result<()> {
     let tasks: Vec<Value> = serde_json::from_str(&json_str)?;
 
     if tasks.is_empty() {
-        println!("No se encontraron tareas en Taskwarrior con los identificadores proporcionados.");
+        info!("No se encontraron tareas en Taskwarrior con los identificadores proporcionados.");
         return Ok(());
     }
 
@@ -890,11 +890,11 @@ pub fn resend_tasks_to_ado(identifiers: Vec<String>) -> crate::Result<()> {
 
         // Si ya tiene un ID de ADO y este ID existe en ADO, no volver a crearlo
         if current_ado_id >= 0 && existing_ado_ids.contains(&current_ado_id) {
-            println!("✓ Tarea ID {local_id} ya existe en ADO con el ID {current_ado_id}. Se omite la recreación.");
+            info!("✓ Tarea ID {local_id} ya existe en ADO con el ID {current_ado_id}. Se omite la recreación.");
             continue;
         }
         
-        eprintln!("Reenviando tarea local ID {local_id} ('{desc}') a ADO...");
+        info!("Reenviando tarea local ID {local_id} ('{desc}') a ADO...");
 
         // Desvincular de ADO actual
         unlink_task_from_ado(&mut task);
@@ -912,17 +912,17 @@ pub fn resend_tasks_to_ado(identifiers: Vec<String>) -> crate::Result<()> {
         match create_in_ado(task) {
             Ok(new_task) => {
                 let new_id = get_ado_id(&new_task);
-                println!("✓ Tarea ID {local_id} recreada exitosamente en ADO con el ID: {new_id}");
+                info!("✓ Tarea ID {local_id} recreada exitosamente en ADO con el ID: {new_id}");
                 updated_tasks.push(new_task);
             }
             Err(err) => {
-                eprintln!("✗ Error recreando tarea ID {local_id} en ADO: {err}");
+                info!("✗ Error recreando tarea ID {local_id} en ADO: {err}");
             }
         }
     }
 
     if !updated_tasks.is_empty() {
-        eprintln!("Guardando cambios de {} tarea(s) en Taskwarrior...", updated_tasks.len());
+        info!("Guardando cambios de {} tarea(s) en Taskwarrior...", updated_tasks.len());
         let mut child = Command::new("task")
             .arg("import")
             .stdin(std::process::Stdio::piped())
@@ -940,7 +940,7 @@ pub fn resend_tasks_to_ado(identifiers: Vec<String>) -> crate::Result<()> {
             let err = String::from_utf8_lossy(&output.stderr);
             return Err(format!("Error importando tareas en Taskwarrior: {err}").into());
         }
-        println!("Todas las tareas seleccionadas fueron procesadas y actualizadas en Taskwarrior.");
+        info!("Todas las tareas seleccionadas fueron procesadas y actualizadas en Taskwarrior.");
     }
 
     Ok(())
