@@ -163,6 +163,35 @@ pub fn get_ado_id_from_annotations(annotations: &[Value]) -> i64 {
     }
 }
 
+/// Obtiene el ID de ADO desde el UDA 'ado_id' o 'ADO_ID', y si no existe, desde las anotaciones
+pub fn get_ado_id(task: &Value) -> i64 {
+    if let Some(ado_id_val) = task.get("ado_id") {
+        if let Some(id) = ado_id_val.as_i64() {
+            return id;
+        }
+        if let Some(id_str) = ado_id_val.as_str() {
+            if let Ok(id) = id_str.parse::<i64>() {
+                return id;
+            }
+        }
+    }
+    if let Some(ado_id_val) = task.get("ADO_ID") {
+        if let Some(id) = ado_id_val.as_i64() {
+            return id;
+        }
+        if let Some(id_str) = ado_id_val.as_str() {
+            if let Ok(id) = id_str.parse::<i64>() {
+                return id;
+            }
+        }
+    }
+    if let Some(annotations) = task.get("annotations").and_then(|a| a.as_array()) {
+        get_ado_id_from_annotations(annotations)
+    } else {
+        -1
+    }
+}
+
 /// Comprueba si la tarea está en Azure DevOps
 pub fn has_in_ado(task: &Value) -> bool {
     if let Some(tags) = task.get("tags").and_then(|t| t.as_array()) {
@@ -170,10 +199,7 @@ pub fn has_in_ado(task: &Value) -> bool {
             return true;
         }
     }
-    if let Some(annotations) = task.get("annotations").and_then(|a| a.as_array()) {
-        return get_ado_id_from_annotations(annotations) >= 0;
-    }
-    false
+    get_ado_id(task) >= 0
 }
 
 /// Crea o actualiza una tarea en Azure DevOps
@@ -220,6 +246,7 @@ pub fn create_in_ado(mut task: Value) -> crate::Result<Value> {
             let ado_id = result.get("ID").and_then(|id| id.as_i64()).unwrap_or(-1);
             let ado_link = result.get("Link").and_then(|l| l.as_str()).unwrap_or("");
             add_annotations(&mut task, ado_id, ado_link);
+            task["ado_id"] = json!(ado_id.to_string());
             Ok(task)
         }
         Err(err) => {
@@ -339,11 +366,7 @@ pub fn on_add(raw_input: &str) -> crate::Result<()> {
         false
     };
 
-    let already_has_ado = if let Some(annotations) = task.get("annotations").and_then(|a| a.as_array()) {
-        get_ado_id_from_annotations(annotations) >= 0
-    } else {
-        false
-    };
+    let already_has_ado = get_ado_id(&task) >= 0;
 
     if !has_devops || already_has_ado {
         println!("{}", serde_json::to_string(&task)?);
@@ -357,6 +380,10 @@ pub fn on_add(raw_input: &str) -> crate::Result<()> {
 
 /// Desvincula una tarea de Azure DevOps eliminando el tag devops y las anotaciones relacionadas
 pub fn unlink_task_from_ado(task: &mut Value) {
+    if let Some(obj) = task.as_object_mut() {
+        obj.remove("ado_id");
+        obj.remove("ADO_ID");
+    }
     if let Some(tags) = task.get_mut("tags").and_then(|t| t.as_array_mut()) {
         tags.retain(|t| t.as_str() != Some("devops"));
     }
@@ -500,23 +527,9 @@ pub fn get_taskwarrior_ado_ids() -> crate::Result<std::collections::HashSet<i64>
                 continue;
             }
         }
-        if let Some(annotations) = task.get("annotations").and_then(|a| a.as_array()) {
-            for ann in annotations {
-                if let Some(desc) = ann.get("description").and_then(|d| d.as_str()) {
-                    if desc.starts_with("ADO ID: ") || desc.starts_with("ADO: ") {
-                        let is_new = desc.starts_with("ADO ID: ");
-                        let first_part = desc.split(" | ").next().unwrap_or("");
-                        let id_str = if is_new {
-                            first_part.trim_start_matches("ADO ID: ")
-                        } else {
-                            first_part.trim_start_matches("ADO: ")
-                        };
-                        if let Ok(id) = id_str.parse::<i64>() {
-                            ado_ids.insert(id);
-                        }
-                    }
-                }
-            }
+        let id = get_ado_id(&task);
+        if id >= 0 {
+            ado_ids.insert(id);
         }
     }
     Ok(ado_ids)
@@ -578,6 +591,7 @@ pub fn import_missing_tasks(target_ids: Option<Vec<i64>>) -> crate::Result<()> {
             "description": title,
             "project": project,
             "tags": tags,
+            "ado_id": id.to_string(),
             "annotations": [
                 {
                     "entry": now_tw,
@@ -731,5 +745,28 @@ mod tests {
         let annotations = task["annotations"].as_array().unwrap();
         assert_eq!(annotations.len(), 1);
         assert_eq!(annotations[0]["description"], "Keep this annotation");
+    }
+
+    #[test]
+    fn test_get_ado_id() {
+        use super::get_ado_id;
+        
+        let task_uda_string = json!({
+            "description": "Test UDA string",
+            "ado_id": "12345"
+        });
+        assert_eq!(get_ado_id(&task_uda_string), 12345);
+
+        let task_uda_num = json!({
+            "description": "Test UDA numeric",
+            "ado_id": 67890
+        });
+        assert_eq!(get_ado_id(&task_uda_num), 67890);
+
+        let task_ann = json!({
+            "description": "Test annotation fallback",
+            "annotations": [{"description": "ADO ID: 13579"}]
+        });
+        assert_eq!(get_ado_id(&task_ann), 13579);
     }
 }
