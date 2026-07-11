@@ -86,6 +86,9 @@ enum DevopsSubcommand {
         /// Excluir tareas que ya están importadas en Taskwarrior (tienen ADO ID anotado)
         #[arg(short = 'e', long = "exclude-tw")]
         exclude_tw: bool,
+        /// Mostrar salida en formato JSON
+        #[arg(short, long)]
+        json: bool,
         /// Verbose
         #[arg(short, long)]
         verbose: bool,
@@ -173,7 +176,7 @@ fn main() {
 
     let result = match cli.command {
         Command::Devops { subcommand } => match subcommand {
-            DevopsSubcommand::Ls { id, long, transposed, exclude_tw, verbose } => lsdevops(id, long, transposed, exclude_tw, verbose),
+            DevopsSubcommand::Ls { id, long, transposed, exclude_tw, json, verbose } => lsdevops(id, long, transposed, exclude_tw, json, verbose),
             DevopsSubcommand::New { titulo, descripcion, asignado, tags, due_date, rel_ids, verbose } => {
                 newdevops(&titulo, &descripcion, &asignado, &tags, &due_date, &rel_ids, verbose)
                     .map(|val| {

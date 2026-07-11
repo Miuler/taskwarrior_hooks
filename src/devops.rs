@@ -46,6 +46,7 @@ fn is_workitem_deleted_response(status: u16, body: &Value) -> bool {
 // lsdevops
 // ---------------------------------------------------------------------------
 
+#[derive(serde::Serialize)]
 struct WorkItem {
     id: i64,
     r#type: String,
@@ -76,7 +77,7 @@ impl WorkItem {
     }
 }
 
-pub fn lsdevops(id: Option<i64>, long: bool, transposed: bool, exclude_tw: bool, verbose: bool) -> crate::Result<()> {
+pub fn lsdevops(id: Option<i64>, long: bool, transposed: bool, exclude_tw: bool, json: bool, verbose: bool) -> crate::Result<()> {
     match id {
         Some(id) => {
             if exclude_tw {
@@ -86,9 +87,9 @@ pub fn lsdevops(id: Option<i64>, long: bool, transposed: bool, exclude_tw: bool,
                     return Ok(());
                 }
             }
-            lsdevops_by_id(&[id], true, true, verbose)
+            lsdevops_by_id(&[id], true, true, json, verbose)
         }
-        None => lsdevops_all(long, transposed, exclude_tw, verbose),
+        None => lsdevops_all(long, transposed, exclude_tw, json, verbose),
     }
 }
 
@@ -126,7 +127,7 @@ pub fn get_workitems_batch(ids: &[i64]) -> crate::Result<Value> {
     Ok(items_res)
 }
 
-pub fn lsdevops_all(long: bool, transposed: bool, exclude_tw: bool, verbose: bool) -> crate::Result<()> {
+pub fn lsdevops_all(long: bool, transposed: bool, exclude_tw: bool, json: bool, verbose: bool) -> crate::Result<()> {
     let mut ids = get_active_workitem_ids()?;
 
     if exclude_tw {
@@ -135,12 +136,12 @@ pub fn lsdevops_all(long: bool, transposed: bool, exclude_tw: bool, verbose: boo
     }
 
     if !ids.is_empty() {
-        lsdevops_by_id(&ids, transposed, long, verbose)?;
+        lsdevops_by_id(&ids, transposed, long, json, verbose)?;
     }
     Ok(())
 }
 
-pub fn lsdevops_by_id(ids: &[i64], transposed: bool, long: bool, verbose: bool) -> crate::Result<()> {
+pub fn lsdevops_by_id(ids: &[i64], transposed: bool, long: bool, json: bool, verbose: bool) -> crate::Result<()> {
     let items_url = format!("https://dev.azure.com/{ORG}/_apis/wit/workitemsbatch?api-version=7.1");
 
     let body = json!({
@@ -180,6 +181,11 @@ pub fn lsdevops_by_id(ids: &[i64], transposed: bool, long: bool, verbose: bool) 
                 .collect()
         })
         .unwrap_or_default();
+
+    if json {
+        println!("{}", serde_json::to_string(&full_data)?);
+        return Ok(());
+    }
 
     // Si solo hay un id: detalle completo transpuesto
     if ids.len() == 1 {
