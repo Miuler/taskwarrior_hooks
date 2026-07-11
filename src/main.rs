@@ -90,6 +90,8 @@ enum DevopsSubcommand {
         /// IDs de los work items específicos a importar
         ids: Vec<i64>,
     },
+    /// Regularizar tareas locales sincronizando las anotaciones y el UDA 'ado_id'
+    Regularize,
 }
 
 fn read_stdin() -> String {
@@ -172,6 +174,9 @@ fn main() {
             DevopsSubcommand::Import { ids } => {
                 let target = if ids.is_empty() { None } else { Some(ids) };
                 crate::taskwarrior_hooks::import_missing_tasks(target)
+            }
+            DevopsSubcommand::Regularize => {
+                crate::taskwarrior_hooks::regularize_tasks()
             }
         },
         Command::TaskOnModify => {

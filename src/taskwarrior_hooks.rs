@@ -642,6 +642,118 @@ pub fn import_missing_tasks(target_ids: Option<Vec<i64>>) -> crate::Result<()> {
     Ok(())
 }
 
+/// Regulariza todas las tareas de Taskwarrior:
+/// Si una tarea tiene ID de ADO en las anotaciones pero no tiene el UDA 'ado_id', le agrega el UDA.
+/// Si una tarea tiene el UDA 'ado_id' pero no tiene las anotaciones correspondientes de ADO, se las agrega.
+pub fn regularize_tasks() -> crate::Result<()> {
+    use std::io::Write;
+
+    eprintln!("Exportando tareas de Taskwarrior...");
+    let output = Command::new("task")
+        .arg("export")
+        .output()?;
+
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Failed to run task export: {err}").into());
+    }
+
+    let json_str = String::from_utf8_lossy(&output.stdout);
+    let tasks: Vec<Value> = serde_json::from_str(&json_str)?;
+    let mut modified_tasks = Vec::new();
+
+    for mut task in tasks {
+        let status = task.get("status").and_then(|s| s.as_str()).unwrap_or("");
+        if status == "deleted" {
+            continue;
+        }
+
+        // Obtener ID desde las anotaciones
+        let ann_id = task.get("annotations")
+            .and_then(|a| a.as_array())
+            .map(|a| get_ado_id_from_annotations(a))
+            .unwrap_or(-1);
+
+        // Obtener ID desde el UDA 'ado_id' o 'ADO_ID'
+        let mut uda_id = -1;
+        if let Some(val) = task.get("ado_id").or_else(|| task.get("ADO_ID")) {
+            if let Some(id) = val.as_i64() {
+                uda_id = id;
+            } else if let Some(id_str) = val.as_str() {
+                if let Ok(id) = id_str.parse::<i64>() {
+                    uda_id = id;
+                }
+            }
+        }
+
+        let mut modified = false;
+
+        // Caso 1: Tiene ID en anotación pero no en UDA
+        if ann_id >= 0 && uda_id < 0 {
+            task["ado_id"] = json!(ann_id.to_string());
+            modified = true;
+            eprintln!("Tarea '{}': Agregando UDA 'ado_id' = {}", task["description"], ann_id);
+        }
+
+        // Caso 2: Tiene UDA pero no las anotaciones (o le faltan)
+        let final_id = if uda_id >= 0 { uda_id } else { ann_id };
+        if final_id >= 0 {
+            // Verificar si tiene las anotaciones
+            let has_id_ann = task.get("annotations")
+                .and_then(|a| a.as_array())
+                .map(|arr| {
+                    arr.iter().any(|ann| {
+                        ann.get("description")
+                            .and_then(|d| d.as_str())
+                            .map(|s| s.starts_with("ADO ID: ") || s.starts_with("ADO: "))
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false);
+
+            if !has_id_ann {
+                // Agregar anotaciones
+                let ado_link = format!("https://dev.azure.com/{}/{}/_workitems/edit/{}", crate::devops::ORG, crate::devops::PROJECT, final_id);
+                add_annotations(&mut task, final_id, &ado_link);
+                modified = true;
+                eprintln!("Tarea '{}': Agregando anotaciones de ADO para ID {}", task["description"], final_id);
+            }
+        }
+
+        if modified {
+            modified_tasks.push(task);
+        }
+    }
+
+    if modified_tasks.is_empty() {
+        println!("Todas las tareas están correctamente regularizadas. No se requiere acción.");
+        return Ok(());
+    }
+
+    eprintln!("Actualizando {} tarea(s) en Taskwarrior...", modified_tasks.len());
+
+    let mut child = Command::new("task")
+        .arg("import")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let json_input = serde_json::to_string(&modified_tasks)?;
+        stdin.write_all(json_input.as_bytes())?;
+    }
+
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Error importando tareas regularizadas: {err}").into());
+    }
+
+    println!("Regularización completada exitosamente.");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
