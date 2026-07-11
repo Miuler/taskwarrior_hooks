@@ -10,8 +10,21 @@ use indicatif_log_bridge::LogWrapper;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+fn cli_styles() -> clap::builder::Styles {
+    use clap::builder::styling::{AnsiColor, Effects, Styles};
+    Styles::styled()
+        .header(AnsiColor::Green.on_default() | Effects::BOLD)
+        .usage(AnsiColor::Green.on_default() | Effects::BOLD)
+        .literal(AnsiColor::Blue.on_default() | Effects::BOLD)
+        .placeholder(AnsiColor::Cyan.on_default())
+}
+
 #[derive(Parser)]
-#[command(name = "devops_task", about = "Herramientas Azure DevOps (port de devops.nu)")]
+#[command(
+    name = "devops_task",
+    about = "Herramientas Azure DevOps (port de devops.nu)",
+    styles = cli_styles()
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
