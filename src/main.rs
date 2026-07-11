@@ -143,10 +143,33 @@ fn main() {
         .try_init()
         .unwrap();
     log::set_max_level(level);
+    let mut args: Vec<String> = std::env::args().collect();
+    let exe_name = std::path::Path::new(&args[0])
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
 
+    match exe_name {
+        "lsdevops" => {
+            args.insert(1, "devops".to_string());
+            args.insert(2, "ls".to_string());
+        }
+        "newdevops" => {
+            args.insert(1, "devops".to_string());
+            args.insert(2, "new".to_string());
+        }
+        "updatedevops" => {
+            args.insert(1, "devops".to_string());
+            args.insert(2, "update".to_string());
+        }
+        "updatestatedevops" => {
+            args.insert(1, "devops".to_string());
+            args.insert(2, "updatestate".to_string());
+        }
+        _ => {}
+    }
 
-
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(args);
 
     let result = match cli.command {
         Command::Devops { subcommand } => match subcommand {
