@@ -230,8 +230,7 @@ pub fn create_in_ado(mut task: Value) -> crate::Result<Value> {
     }
 }
 
-/// Comprueba y actualiza los cambios en Azure DevOps si la tarea ya existe
-pub fn update_in_ado(new_task: &Value, original_task: &Value) {
+pub fn update_in_ado(new_task: &Value, original_task: &Value) -> crate::Result<()> {
     info!("== update_in_ado ==");
 
     let annotations = original_task.get("annotations").and_then(|a| a.as_array());
@@ -248,13 +247,12 @@ pub fn update_in_ado(new_task: &Value, original_task: &Value) {
         let depends_changed = original_task.get("depends") != new_task.get("depends");
 
         if desc_changed || due_changed || annotations_changed || tags_changed || depends_changed {
-            if let Err(e) = create_or_update_in_ado(new_task, Some(ado_id)) {
-                eprintln!("No se pudo contactar a Azure DevOps para actualizar el ID {ado_id}. Error: {e}");
-            }
+            create_or_update_in_ado(new_task, Some(ado_id))?;
         } else {
             eprintln!("NO SE ENCONTRARON CAMBIOS");
         }
     }
+    Ok(())
 }
 
 /// Comprueba si una anotación ya existe o es de tipo ADO
@@ -268,46 +266,42 @@ pub fn annotation_exists_or_is_ado(annotations: &[Value], description: &str) -> 
 }
 
 /// Cierra la tarea en Azure DevOps pasándola a Done
-pub fn complete_in_ado(task_to_return: &Value) {
+pub fn complete_in_ado(task_to_return: &Value) -> crate::Result<()> {
     if let Some(annotations) = task_to_return.get("annotations").and_then(|a| a.as_array()) {
         let ado_id = get_ado_id_from_annotations(annotations);
         if ado_id >= 0 {
-            if let Err(e) = crate::devops::updatestatedevops(ado_id, "Done") {
-                eprintln!("No se pudo contactar a Azure DevOps para cerrar el ID {ado_id}. Error: {e}");
-            }
+            crate::devops::updatestatedevops(ado_id, "Done")?;
         }
     }
+    Ok(())
 }
 
 /// Sincroniza el estado de progreso en Azure DevOps (In Progress / To Do)
-pub fn update_in_ado_status(task_to_return: &Value, was_active: bool, is_active: bool) {
+pub fn update_in_ado_status(task_to_return: &Value, was_active: bool, is_active: bool) -> crate::Result<()> {
     if let Some(annotations) = task_to_return.get("annotations").and_then(|a| a.as_array()) {
         let ado_id = get_ado_id_from_annotations(annotations);
         if ado_id >= 0 {
             // Caso A: Tarea iniciada (Active)
             if !was_active && is_active {
-                if let Err(e) = crate::devops::updatestatedevops(ado_id, "In Progress") {
-                    eprintln!("No se pudo pasar el ID {ado_id} a In Progress en ADO. Error: {e}");
-                }
+                crate::devops::updatestatedevops(ado_id, "In Progress")?;
             }
             // Caso B: Tarea detenida
             let status = task_to_return.get("status").and_then(|s| s.as_str()).unwrap_or("");
             if was_active && !is_active && status == "pending" {
-                if let Err(e) = crate::devops::updatestatedevops(ado_id, "To Do") {
-                    eprintln!("No se pudo pasar el ID {ado_id} a To Do en ADO. Error: {e}");
-                }
+                crate::devops::updatestatedevops(ado_id, "To Do")?;
             }
         }
     }
+    Ok(())
 }
 
 /// Agrega como comentarios en ADO las nuevas anotaciones de Taskwarrior
-pub fn update_in_ado_add_history(task_to_return: &Value, original_task: &Value) {
+pub fn update_in_ado_add_history(task_to_return: &Value, original_task: &Value) -> crate::Result<()> {
     if let Some(annotations) = task_to_return.get("annotations").and_then(|a| a.as_array()) {
         let ado_id = get_ado_id_from_annotations(annotations);
         eprintln!("ado_id: {ado_id}");
         if ado_id < 0 {
-            return;
+            return Ok(());
         }
 
         let orig_annotations = original_task
@@ -321,13 +315,12 @@ pub fn update_in_ado_add_history(task_to_return: &Value, original_task: &Value) 
                 let exist = annotation_exists_or_is_ado(orig_annotations, desc);
                 eprintln!("exist or is ADO: {exist} | desc: {desc}");
                 if !exist {
-                    if let Err(e) = crate::devops::addhistorydevops(ado_id, desc) {
-                        eprintln!("No se pudo agregar el comentario al ID {ado_id}. Error: {e}");
-                    }
+                    crate::devops::addhistorydevops(ado_id, desc)?;
                 }
             }
         }
     }
+    Ok(())
 }
 
 /// Ejecuta el hook on-add leyendo de stdin y devolviendo la salida a stdout
@@ -360,6 +353,22 @@ pub fn on_add(raw_input: &str) -> crate::Result<()> {
     let final_task = create_in_ado(task)?;
     println!("{}", serde_json::to_string(&final_task)?);
     Ok(())
+}
+
+/// Desvincula una tarea de Azure DevOps eliminando el tag devops y las anotaciones relacionadas
+pub fn unlink_task_from_ado(task: &mut Value) {
+    if let Some(tags) = task.get_mut("tags").and_then(|t| t.as_array_mut()) {
+        tags.retain(|t| t.as_str() != Some("devops"));
+    }
+    if let Some(annotations) = task.get_mut("annotations").and_then(|a| a.as_array_mut()) {
+        annotations.retain(|ann| {
+            if let Some(desc) = ann.get("description").and_then(|d| d.as_str()) {
+                !desc.starts_with("ADO ID: ") && !desc.starts_with("ADO Link: ") && !desc.starts_with("ADO: ")
+            } else {
+                true
+            }
+        });
+    }
 }
 
 /// Ejecuta el hook on-modify leyendo de stdin y devolviendo la salida a stdout
@@ -395,30 +404,74 @@ pub fn on_modify(raw_input: &str) -> crate::Result<()> {
 
         if !orig_has_devops {
             eprintln!("--- LOGIC 1: CREATE IN ADO ---");
-            new_task = create_in_ado(new_task)?;
+            match create_in_ado(new_task.clone()) {
+                Ok(t) => {
+                    new_task = t;
+                }
+                Err(e) if e.to_string() == "ADO_WORKITEM_DELETED" => {
+                    eprintln!("ADVERTENCIA: El work item no existe en ADO. Desvinculando la tarea localmente...");
+                    unlink_task_from_ado(&mut new_task);
+                    println!("{}", serde_json::to_string(&new_task)?);
+                    return Ok(());
+                }
+                Err(e) => {
+                    return Err(e);
+                }
+            }
         } else {
-            info!("--- LOGIC 2: UPDATE INTEGRAL (EDIT) ---");
-            update_in_ado(&new_task, &original_task);
-        }
+            // Ejecutamos el flujo de actualización
+            let run_flow = |new_t: &Value| -> crate::Result<()> {
+                update_in_ado(new_t, &original_task)?;
 
-        // --- LOGIC 3: COMPLETE IN ADO ---
-        let was_pending = original_task.get("status").and_then(|s| s.as_str()) != Some("completed");
-        let is_completed = new_task.get("status").and_then(|s| s.as_str()) == Some("completed");
-        if was_pending && is_completed {
-            complete_in_ado(&new_task);
-        }
+                // --- LOGIC 3: COMPLETE IN ADO ---
+                let was_pending = original_task.get("status").and_then(|s| s.as_str()) != Some("completed");
+                let is_completed = new_t.get("status").and_then(|s| s.as_str()) == Some("completed");
+                if was_pending && is_completed {
+                    complete_in_ado(new_t)?;
+                }
 
-        // --- LOGIC 4: STATE SYNC (IN PROGRESS / TO DO) ---
-        let was_active = original_task.get("start").is_some();
-        let is_active = new_task.get("start").is_some();
-        let has_annotations = new_task.get("annotations").is_some();
-        if has_annotations {
-            update_in_ado_status(&new_task, was_active, is_active);
-        }
+                // --- LOGIC 4: STATE SYNC (IN PROGRESS / TO DO) ---
+                let was_active = original_task.get("start").is_some();
+                let is_active = new_t.get("start").is_some();
+                let has_annotations = new_t.get("annotations").is_some();
+                if has_annotations {
+                    update_in_ado_status(new_t, was_active, is_active)?;
+                }
 
-        // --- LOGIC 5: ADD HISTORIC ANNOTATION FOR NEW ANNOTATIONS ---
-        if new_task.get("annotations").is_some() {
-            update_in_ado_add_history(&new_task, &original_task);
+                // --- LOGIC 5: ADD HISTORIC ANNOTATION FOR NEW ANNOTATIONS ---
+                if new_t.get("annotations").is_some() {
+                    update_in_ado_add_history(new_t, &original_task)?;
+                }
+                Ok(())
+            };
+
+            if let Err(e) = run_flow(&new_task) {
+                if e.to_string() == "ADO_WORKITEM_DELETED" {
+                    let empty_vec = Vec::new();
+                    let annotations_array = original_task.get("annotations")
+                        .and_then(|a| a.as_array())
+                        .unwrap_or(&empty_vec);
+                    let old_id = get_ado_id_from_annotations(annotations_array);
+                    eprintln!("El work item {} no existe en ADO. Recreando la tarea en ADO...", old_id);
+                    
+                    // 1. Limpiar las anotaciones antiguas de ADO para evitar duplicados
+                    unlink_task_from_ado(&mut new_task);
+                    
+                    // 2. Volver a agregar el tag 'devops' para que se cree en ADO
+                    if let Some(tags) = new_task.get_mut("tags").and_then(|t| t.as_array_mut()) {
+                        if !tags.iter().any(|t| t.as_str() == Some("devops")) {
+                            tags.push(json!("devops"));
+                        }
+                    } else {
+                        new_task["tags"] = json!(["devops"]);
+                    }
+
+                    // 3. Crear de nuevo en ADO (esto agregará las nuevas anotaciones de ID y link)
+                    new_task = create_in_ado(new_task)?;
+                } else {
+                    return Err(e);
+                }
+            }
         }
     }
 
@@ -656,5 +709,27 @@ mod tests {
         let raw_input = serde_json::to_string(&task).unwrap();
         let result = on_add(&raw_input);
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_unlink_task_from_ado() {
+        use super::unlink_task_from_ado;
+        let mut task = json!({
+            "description": "Test task",
+            "tags": ["devops", "emisor", "other"],
+            "annotations": [
+                {"entry": "20260314T025934Z", "description": "ADO ID: 12345"},
+                {"entry": "20260314T025935Z", "description": "ADO Link: https://example.com"},
+                {"entry": "20260314T025936Z", "description": "Keep this annotation"}
+            ]
+        });
+        unlink_task_from_ado(&mut task);
+        let tags = task["tags"].as_array().unwrap();
+        assert!(!tags.contains(&json!("devops")));
+        assert!(tags.contains(&json!("emisor")));
+
+        let annotations = task["annotations"].as_array().unwrap();
+        assert_eq!(annotations.len(), 1);
+        assert_eq!(annotations[0]["description"], "Keep this annotation");
     }
 }

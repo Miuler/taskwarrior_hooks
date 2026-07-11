@@ -25,6 +25,23 @@ fn send(method: Method, url: &str, content_type: &str, body: String) -> crate::R
     Ok((status, body))
 }
 
+fn is_workitem_deleted_response(status: u16, body: &Value) -> bool {
+    if status == 404 {
+        return true;
+    }
+    if let Some(msg) = body.get("message").and_then(|m| m.as_str()) {
+        if msg.contains("does not exist") || msg.contains("TF401232") {
+            return true;
+        }
+    }
+    if let Some(type_key) = body.get("typeKey").and_then(|t| t.as_str()) {
+        if type_key == "WorkItemUnauthorizedAccessException" {
+            return true;
+        }
+    }
+    false
+}
+
 // ---------------------------------------------------------------------------
 // lsdevops
 // ---------------------------------------------------------------------------
@@ -272,8 +289,12 @@ pub fn updatestatedevops(id: i64, estado: &str) -> crate::Result<Value> {
 
     eprintln!("Actualizando ADO ID {id} al estado: {estado}...");
 
-    let (_, res) = send(Method::PATCH, &url, "application/json-patch+json", body.to_string())?;
+    let (status, res) = send(Method::PATCH, &url, "application/json-patch+json", body.to_string())?;
     eprintln!("response: {res}");
+
+    if is_workitem_deleted_response(status, &res) {
+        return Err("ADO_WORKITEM_DELETED".into());
+    }
 
     let summary = json!({"ID": res["id"], "State": res["fields"]["System.State"]});
     Ok(summary)
@@ -313,8 +334,12 @@ pub fn updatedevops(id: i64, titulo: &str, descripcion: &str, tags: &str, due_da
     info!("Actualizando ADO ID {id} con la nueva descripción y datos...");
     info!("body: {:?}", body);
 
-    let (_, res) = send(Method::PATCH, &url, "application/json-patch+json", Value::Array(body).to_string())?;
+    let (status, res) = send(Method::PATCH, &url, "application/json-patch+json", Value::Array(body).to_string())?;
     eprintln!("response: {res}");
+
+    if is_workitem_deleted_response(status, &res) {
+        return Err("ADO_WORKITEM_DELETED".into());
+    }
 
     let summary = json!({
         "ID": res["id"],
@@ -337,6 +362,10 @@ pub fn addhistorydevops(id: i64, history: &str) -> crate::Result<Value> {
 
     let (status, res) = send(Method::POST, &url, "application/json", json_body)?;
     eprintln!("response: {res}");
+
+    if is_workitem_deleted_response(status, &res) {
+        return Err("ADO_WORKITEM_DELETED".into());
+    }
 
     let summary = json!({"ID": id, "Comment": history, "Status": status});
     Ok(summary)
