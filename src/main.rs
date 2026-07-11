@@ -85,6 +85,11 @@ enum DevopsSubcommand {
     },
     /// Agregar un comentario (historial) a un work item
     Addhistory { id: i64, history: String },
+    /// Importar tareas de ADO pendientes en Taskwarrior (o específicas por ID)
+    Import {
+        /// IDs de los work items específicos a importar
+        ids: Vec<i64>,
+    },
 }
 
 fn read_stdin() -> String {
@@ -149,8 +154,7 @@ fn main() {
                     })
             }
             DevopsSubcommand::Update { id, titulo, descripcion, tags, due_date } => {
-
-                updatedevops(id, &titulo, &descripcion, &tags, &due_date, Vec::new().as_slice())
+                updatedevops(id, &titulo, &descripcion, &tags, &due_date, &[])
                     .map(|val| {
                         if let Ok(pretty) = serde_json::to_string_pretty(&val) {
                             println!("{pretty}");
@@ -164,6 +168,10 @@ fn main() {
                             println!("{pretty}");
                         }
                     })
+            }
+            DevopsSubcommand::Import { ids } => {
+                let target = if ids.is_empty() { None } else { Some(ids) };
+                crate::taskwarrior_hooks::import_missing_tasks(target)
             }
         },
         Command::TaskOnModify => {

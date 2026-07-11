@@ -7,8 +7,8 @@ use reqwest::Method;
 use serde_json::{json, Value};
 
 const AUTHORIZATION: &str = "Basic ***REMOVED***";
-const ORG: &str = "Kyndryl";
-const PROJECT: &str = "BCP%20AS-41%20Transformation%20Mainframe";
+pub const ORG: &str = "Kyndryl";
+pub const PROJECT: &str = "BCP%20AS-41%20Transformation%20Mainframe";
 
 /// Envía una petición y devuelve (status, body como JSON). No falla por status
 /// de error (equivalente a `http ... -e -f` de nushell).
@@ -75,7 +75,7 @@ pub fn lsdevops(id: Option<i64>, long: bool, transposed: bool, exclude_tw: bool,
     }
 }
 
-pub fn lsdevops_all(long: bool, transposed: bool, exclude_tw: bool, verbose: bool) -> crate::Result<()> {
+pub fn get_active_workitem_ids() -> crate::Result<Vec<i64>> {
     let query_url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/wiql?api-version=7.1");
 
     let wiql = "SELECT [System.Id] FROM WorkItems \
@@ -87,14 +87,29 @@ pub fn lsdevops_all(long: bool, transposed: bool, exclude_tw: bool, verbose: boo
         ORDER BY [System.ChangedDate] DESC";
 
     let (_, res) = send(Method::POST, &query_url, "application/json", json!({ "query": wiql }).to_string())?;
-    if verbose {
-        eprintln!("response: {res}");
-    }
-
-    let mut ids: Vec<i64> = res["workItems"]
+    let ids: Vec<i64> = res["workItems"]
         .as_array()
         .map(|items| items.iter().filter_map(|wi| wi["id"].as_i64()).collect())
         .unwrap_or_default();
+    Ok(ids)
+}
+
+pub fn get_workitems_batch(ids: &[i64]) -> crate::Result<Value> {
+    let items_url = format!("https://dev.azure.com/{ORG}/_apis/wit/workitemsbatch?api-version=7.1");
+
+    let body = json!({
+        "ids": ids,
+        "fields": [
+            "System.Id", "System.Title", "System.Tags", "System.TeamProject",
+            "Microsoft.VSTS.Scheduling.DueDate"
+        ]
+    });
+    let (_, items_res) = send(Method::POST, &items_url, "application/json", body.to_string())?;
+    Ok(items_res)
+}
+
+pub fn lsdevops_all(long: bool, transposed: bool, exclude_tw: bool, verbose: bool) -> crate::Result<()> {
+    let mut ids = get_active_workitem_ids()?;
 
     if exclude_tw {
         let tw_ids = crate::taskwarrior_hooks::get_taskwarrior_ado_ids()?;

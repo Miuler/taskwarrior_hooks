@@ -346,7 +346,13 @@ pub fn on_add(raw_input: &str) -> crate::Result<()> {
         false
     };
 
-    if !has_devops {
+    let already_has_ado = if let Some(annotations) = task.get("annotations").and_then(|a| a.as_array()) {
+        get_ado_id_from_annotations(annotations) >= 0
+    } else {
+        false
+    };
+
+    if !has_devops || already_has_ado {
         println!("{}", serde_json::to_string(&task)?);
         return Ok(());
     }
@@ -420,7 +426,7 @@ pub fn on_modify(raw_input: &str) -> crate::Result<()> {
     Ok(())
 }
 
-/// Obtiene todos los IDs de ADO registrados en las tareas de Taskwarrior
+/// Obtiene todos los IDs de ADO registrados en las tareas de Taskwarrior (incluyendo múltiples IDs por tarea)
 pub fn get_taskwarrior_ado_ids() -> crate::Result<std::collections::HashSet<i64>> {
     let output = Command::new("task")
         .arg("export")
@@ -436,14 +442,137 @@ pub fn get_taskwarrior_ado_ids() -> crate::Result<std::collections::HashSet<i64>
     let mut ado_ids = std::collections::HashSet::new();
 
     for task in tasks {
+        if let Some(status) = task.get("status").and_then(|s| s.as_str()) {
+            if status == "deleted" {
+                continue;
+            }
+        }
         if let Some(annotations) = task.get("annotations").and_then(|a| a.as_array()) {
-            let id = get_ado_id_from_annotations(annotations);
-            if id >= 0 {
-                ado_ids.insert(id);
+            for ann in annotations {
+                if let Some(desc) = ann.get("description").and_then(|d| d.as_str()) {
+                    if desc.starts_with("ADO ID: ") || desc.starts_with("ADO: ") {
+                        let is_new = desc.starts_with("ADO ID: ");
+                        let first_part = desc.split(" | ").next().unwrap_or("");
+                        let id_str = if is_new {
+                            first_part.trim_start_matches("ADO ID: ")
+                        } else {
+                            first_part.trim_start_matches("ADO: ")
+                        };
+                        if let Ok(id) = id_str.parse::<i64>() {
+                            ado_ids.insert(id);
+                        }
+                    }
+                }
             }
         }
     }
     Ok(ado_ids)
+}
+
+/// Importa los work items de ADO faltantes en Taskwarrior como nuevas tareas (o unos específicos si se provee target_ids)
+pub fn import_missing_tasks(target_ids: Option<Vec<i64>>) -> crate::Result<()> {
+    use std::io::Write;
+
+    let missing_ids = match target_ids {
+        Some(ids) if !ids.is_empty() => ids,
+        _ => {
+            eprintln!("Buscando tareas pendientes en Azure DevOps...");
+            let ado_ids = crate::devops::get_active_workitem_ids()?;
+            if ado_ids.is_empty() {
+                println!("No hay tareas activas en Azure DevOps.");
+                return Ok(());
+            }
+
+            let tw_ids = get_taskwarrior_ado_ids()?;
+            let filtered: Vec<i64> = ado_ids.into_iter().filter(|id| !tw_ids.contains(id)).collect();
+
+            if filtered.is_empty() {
+                println!("No hay tareas nuevas para importar. Todas ya están en Taskwarrior.");
+                return Ok(());
+            }
+            filtered
+        }
+    };
+
+    eprintln!("Importando {} tarea(s) desde Azure DevOps...", missing_ids.len());
+
+    let batch_res = crate::devops::get_workitems_batch(&missing_ids)?;
+    let items = batch_res["value"].as_array().ok_or("No se pudo parsear el resultado de ADO")?;
+
+    let mut tasks_to_import = Vec::new();
+    let now_tw = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+
+    for item in items {
+        let id = item["id"].as_i64().ok_or("ID faltante en el work item")?;
+        let fields = &item["fields"];
+
+        let title = fields["System.Title"].as_str().unwrap_or("Sin título").to_string();
+        let project = "ttib".to_string(); // Importar siempre al proyecto "ttib"
+
+        let mut tags = vec![json!("devops")];
+        if let Some(tags_str) = fields.get("System.Tags").and_then(|t| t.as_str()) {
+            for tag in tags_str.split(|c| c == ',' || c == ';') {
+                let trimmed = tag.trim();
+                let is_devops = trimmed.to_lowercase() == "devops";
+                let is_kyndryl = trimmed.to_lowercase() == "kyndryl";
+                if !trimmed.is_empty() && !is_devops && !is_kyndryl {
+                    tags.push(json!(trimmed));
+                }
+            }
+        }
+
+        let mut task_json = json!({
+            "description": title,
+            "project": project,
+            "tags": tags,
+            "annotations": [
+                {
+                    "entry": now_tw,
+                    "description": format!("ADO ID: {id}")
+                },
+                {
+                    "entry": now_tw,
+                    "description": format!("ADO Link: https://dev.azure.com/{}/{}/_workitems/edit/{}", crate::devops::ORG, crate::devops::PROJECT, id)
+                }
+            ],
+            "status": "pending"
+        });
+
+        if let Some(due_str) = fields.get("Microsoft.VSTS.Scheduling.DueDate").and_then(|d| d.as_str()) {
+            if let Ok(parsed_date) = chrono::DateTime::parse_from_rfc3339(due_str) {
+                let tw_due = parsed_date.with_timezone(&chrono::Utc).format("%Y%m%dT%H%M%SZ").to_string();
+                task_json.as_object_mut().unwrap().insert("due".to_string(), json!(tw_due));
+            }
+        }
+
+        tasks_to_import.push(task_json);
+    }
+
+    let import_json = serde_json::to_string(&tasks_to_import)?;
+
+    let mut child = Command::new("task")
+        .arg("import")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+
+    {
+        let stdin = child.stdin.as_mut().ok_or("No se pudo abrir stdin de 'task import'")?;
+        stdin.write_all(import_json.as_bytes())?;
+    }
+
+    let output = child.wait_with_output()?;
+    if output.status.success() {
+        let stdout_str = String::from_utf8_lossy(&output.stdout);
+        println!("{stdout_str}");
+        println!("Importación completada con éxito.");
+    } else {
+        let stderr_str = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Error al ejecutar task import: {stderr_str}").into());
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -511,6 +640,21 @@ mod tests {
     #[test]
     fn test_get_taskwarrior_ado_ids() {
         let result = get_taskwarrior_ado_ids();
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_on_add_with_existing_ado_id() {
+        let task = json!({
+            "description": "Test already imported task",
+            "tags": ["devops"],
+            "annotations": [
+                {"entry": "20260314T025934Z", "description": "ADO ID: 2862025"}
+            ],
+            "status": "pending"
+        });
+        let raw_input = serde_json::to_string(&task).unwrap();
+        let result = on_add(&raw_input);
         assert!(result.is_ok());
     }
 }
