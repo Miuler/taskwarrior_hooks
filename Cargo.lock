@@ -327,7 +327,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "devops_hooks"
+name = "devops_task"
 version = "0.1.0"
 dependencies = [
  "chrono",

@@ -11,7 +11,7 @@ use indicatif_log_bridge::LogWrapper;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Parser)]
-#[command(name = "devops_hooks", about = "Herramientas Azure DevOps (port de devops.nu)")]
+#[command(name = "devops_task", about = "Herramientas Azure DevOps (port de devops.nu)")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
