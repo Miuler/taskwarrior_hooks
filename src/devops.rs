@@ -2,6 +2,7 @@
 // HTTP
 // ---------------------------------------------------------------------------
 
+use log::info;
 use reqwest::Method;
 use serde_json::{json, Value};
 
@@ -180,7 +181,7 @@ pub fn newdevops(
     due_date: &str,
     rel_ids: &[String],
     verbose: bool,
-) -> crate::Result<()> {
+) -> crate::Result<Value> {
     let url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workitems/$Task?api-version=7.1");
 
     let mut body = vec![
@@ -213,9 +214,12 @@ pub fn newdevops(
     if verbose {
         eprintln!("Creando tarea: {titulo} y asignando a {asignado}...");
     }
+    info!("body: {:?}", body);
 
     let (_, res) = send(Method::POST, &url, "application/json-patch+json", Value::Array(body).to_string())?;
-    eprintln!("response: {res}");
+    if verbose {
+        eprintln!("response: {res}");
+    }
 
     let summary = json!({
         "ID": res["id"],
@@ -225,15 +229,14 @@ pub fn newdevops(
         "Link": format!("https://dev.azure.com/{ORG}/{PROJECT}/_workitems/edit/{}", res["id"]),
         "ApiUrl": res["url"],
     });
-    println!("{}", serde_json::to_string_pretty(&summary)?);
-    Ok(())
+    Ok(summary)
 }
 
 // ---------------------------------------------------------------------------
 // updatestatedevops
 // ---------------------------------------------------------------------------
 
-pub fn updatestatedevops(id: i64, estado: &str) -> crate::Result<()> {
+pub fn updatestatedevops(id: i64, estado: &str) -> crate::Result<Value> {
     let url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workitems/{id}?api-version=7.1");
 
     let body = json!([{"op": "add", "path": "/fields/System.State", "value": estado}]);
@@ -244,15 +247,14 @@ pub fn updatestatedevops(id: i64, estado: &str) -> crate::Result<()> {
     eprintln!("response: {res}");
 
     let summary = json!({"ID": res["id"], "State": res["fields"]["System.State"]});
-    println!("{}", serde_json::to_string_pretty(&summary)?);
-    Ok(())
+    Ok(summary)
 }
 
 // ---------------------------------------------------------------------------
 // updatedevops
 // ---------------------------------------------------------------------------
 
-pub fn updatedevops(id: i64, titulo: &str, descripcion: &str, tags: &str, due_date: &str) -> crate::Result<()> {
+pub fn updatedevops(id: i64, titulo: &str, descripcion: &str, tags: &str, due_date: &str, related_ids: &[String]) -> crate::Result<Value> {
     let url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workitems/{id}?api-version=7.1");
 
     let mut body = vec![
@@ -266,7 +268,21 @@ pub fn updatedevops(id: i64, titulo: &str, descripcion: &str, tags: &str, due_da
         body.push(json!({"op": "add", "path": "/fields/Microsoft.VSTS.Scheduling.DueDate", "value": due_date}));
     }
 
-    eprintln!("Actualizando ADO ID {id} con la nueva descripción y datos...");
+    for related_id in related_ids {
+        body.push(json!({
+            "op": "add",
+            "path": "/relations/-",
+            "value": {
+                // "rel": "System.LinkTypes.Related",
+                "rel": "System.LinkTypes.Dependency-Reverse",
+                "url": format!("https://dev.azure.com/{ORG}/_apis/wit/workItems/{related_id}"),
+                "attributes": { "comment": "Vínculo creado automáticamente desde Taskwarrior" }
+            }
+        }));
+    }
+
+    info!("Actualizando ADO ID {id} con la nueva descripción y datos...");
+    info!("body: {:?}", body);
 
     let (_, res) = send(Method::PATCH, &url, "application/json-patch+json", Value::Array(body).to_string())?;
     eprintln!("response: {res}");
@@ -276,15 +292,14 @@ pub fn updatedevops(id: i64, titulo: &str, descripcion: &str, tags: &str, due_da
         "Title": res["fields"]["System.Title"],
         "State": res["fields"]["System.State"],
     });
-    println!("{}", serde_json::to_string_pretty(&summary)?);
-    Ok(())
+    Ok(summary)
 }
 
 // ---------------------------------------------------------------------------
 // addhistorydevops
 // ---------------------------------------------------------------------------
 
-pub fn addhistorydevops(id: i64, history: &str) -> crate::Result<()> {
+pub fn addhistorydevops(id: i64, history: &str) -> crate::Result<Value> {
     let url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workItems/{id}/comments?api-version=7.1-preview.3");
     let json_body = json!({"text": history}).to_string();
 
@@ -295,8 +310,7 @@ pub fn addhistorydevops(id: i64, history: &str) -> crate::Result<()> {
     eprintln!("response: {res}");
 
     let summary = json!({"ID": id, "Comment": history, "Status": status});
-    println!("{}", serde_json::to_string_pretty(&summary)?);
-    Ok(())
+    Ok(summary)
 }
 
 // ---------------------------------------------------------------------------

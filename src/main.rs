@@ -1,8 +1,12 @@
 mod devops;
+mod taskwarrior_hooks;
 
 use crate::devops::{addhistorydevops, lsdevops, newdevops, updatedevops, updatestatedevops};
+use crate::taskwarrior_hooks::{on_add, on_modify};
 use clap::{Parser, Subcommand};
-
+use std::io::{self, Read};
+use indicatif::MultiProgress;
+use indicatif_log_bridge::LogWrapper;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -15,8 +19,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Operaciones de Azure DevOps
+    Devops {
+        #[command(subcommand)]
+        subcommand: DevopsSubcommand,
+    },
+    /// Hook on-modify de Taskwarrior (lee de stdin)
+    TaskOnModify,
+    /// Hook on-add de Taskwarrior (lee de stdin)
+    TaskOnAdd,
+}
+
+#[derive(Subcommand)]
+enum DevopsSubcommand {
     /// Listar work items asignados o relacionados conmigo
-    Lsdevops {
+    Ls {
         /// Id del work item específico (opcional)
         id: Option<i64>,
         /// Mostrar más columnas (AssignedTo, Tags, CreatedDate)
@@ -30,7 +47,7 @@ enum Command {
         verbose: bool,
     },
     /// Crear un work item tipo Task
-    Newdevops {
+    New {
         titulo: String,
         #[arg(default_value = "Creado desde Taskwarrior")]
         descripcion: String,
@@ -49,14 +66,14 @@ enum Command {
         verbose: bool,
     },
     /// Actualizar el estado de un work item
-    Updatestatedevops {
+    Updatestate {
         id: i64,
         /// Puede ser "Done" o "Closed" dependiendo del proceso de tu proyecto
         #[arg(default_value = "Done")]
         estado: String,
     },
     /// Actualizar título, descripción, tags y fecha límite de un work item
-    Updatedevops {
+    Update {
         id: i64,
         titulo: String,
         descripcion: String,
@@ -64,22 +81,98 @@ enum Command {
         due_date: String,
     },
     /// Agregar un comentario (historial) a un work item
-    Addhistorydevops { id: i64, history: String },
+    Addhistory { id: i64, history: String },
+}
+
+fn read_stdin() -> String {
+    let mut buffer = String::new();
+    let _ = io::stdin().read_to_string(&mut buffer);
+    buffer
 }
 
 fn main() {
+    let logger =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+            .build();
+    let level = logger.filter();
+    let multi = MultiProgress::new();
+
+    LogWrapper::new(multi.clone(), logger)
+        .try_init()
+        .unwrap();
+    log::set_max_level(level);
+
+    // Intentar detectar si se ejecuta como hook por el nombre del ejecutable
+    let exe_name = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_default();
+
+    if exe_name.contains("task_on_modify") || exe_name.contains("on-modify") {
+        let input = read_stdin();
+        if let Err(err) = on_modify(&input) {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+        return;
+    } else if exe_name.contains("task_on_add") || exe_name.contains("on-add") {
+        let input = read_stdin();
+        if let Err(err) = on_add(&input) {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let cli = Cli::parse();
+
     let result = match cli.command {
-        Command::Lsdevops { id, long, transposed, verbose } => lsdevops(id, long, transposed, verbose),
-        Command::Newdevops { titulo, descripcion, asignado, tags, due_date, rel_ids, verbose } => {
-            newdevops(&titulo, &descripcion, &asignado, &tags, &due_date, &rel_ids, verbose)
+        Command::Devops { subcommand } => match subcommand {
+            DevopsSubcommand::Ls { id, long, transposed, verbose } => lsdevops(id, long, transposed, verbose),
+            DevopsSubcommand::New { titulo, descripcion, asignado, tags, due_date, rel_ids, verbose } => {
+                newdevops(&titulo, &descripcion, &asignado, &tags, &due_date, &rel_ids, verbose)
+                    .map(|val| {
+                        if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+                            println!("{pretty}");
+                        }
+                    })
+            }
+            DevopsSubcommand::Updatestate { id, estado } => {
+                updatestatedevops(id, &estado)
+                    .map(|val| {
+                        if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+                            println!("{pretty}");
+                        }
+                    })
+            }
+            DevopsSubcommand::Update { id, titulo, descripcion, tags, due_date } => {
+
+                updatedevops(id, &titulo, &descripcion, &tags, &due_date, Vec::new().as_slice())
+                    .map(|val| {
+                        if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+                            println!("{pretty}");
+                        }
+                    })
+            }
+            DevopsSubcommand::Addhistory { id, history } => {
+                addhistorydevops(id, &history)
+                    .map(|val| {
+                        if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+                            println!("{pretty}");
+                        }
+                    })
+            }
+        },
+        Command::TaskOnModify => {
+            let input = read_stdin();
+            on_modify(&input)
         }
-        Command::Updatestatedevops { id, estado } => updatestatedevops(id, &estado),
-        Command::Updatedevops { id, titulo, descripcion, tags, due_date } => {
-            updatedevops(id, &titulo, &descripcion, &tags, &due_date)
+        Command::TaskOnAdd => {
+            let input = read_stdin();
+            on_add(&input)
         }
-        Command::Addhistorydevops { id, history } => addhistorydevops(id, &history),
     };
+
     if let Err(err) = result {
         eprintln!("error: {err}");
         std::process::exit(1);

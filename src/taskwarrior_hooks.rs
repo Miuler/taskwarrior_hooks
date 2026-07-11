@@ -1,0 +1,484 @@
+use serde_json::{json, Value};
+use std::process::Command;
+use log::{error, info};
+
+/// Formatea una fecha en formato Taskwarrior (ej. 20260711T073236Z) a formato ADO (2026-07-11T07:32:36Z)
+pub fn format_due(due: &str) -> String {
+    if due.len() >= 15 && !due.contains('-') && !due.contains(':') {
+        let y = &due[0..4];
+        let mon = &due[4..6];
+        let day = &due[6..8];
+        let hour = &due[9..11];
+        let min = &due[11..13];
+        let sec = &due[13..15];
+        format!("{y}-{mon}-{day}T{hour}:{min}:{sec}Z")
+    } else {
+        due.to_string()
+    }
+}
+
+/// Filtra los tags de la tarea eliminando "devops"
+pub fn get_clean_tags(tags: &[Value]) -> Vec<String> {
+    tags.iter()
+        .filter_map(|t| t.as_str())
+        .filter(|&t| t != "devops")
+        .map(|t| t.to_string())
+        .collect()
+}
+
+/// Obtiene el título de la descripción (hasta el primer punto y máximo 95 caracteres)
+pub fn get_title(description: &str) -> String {
+    let title = if let Some(pos) = description.find('.') {
+        &description[..pos]
+    } else {
+        description
+    };
+
+    if title.chars().count() > 95 {
+        title.chars().take(95).collect()
+    } else {
+        title.to_string()
+    }
+}
+
+/// Construye el string de tags para ADO
+pub fn build_ado_tags(task: &Value) -> String {
+    let mut clean_tags = if let Some(tags_arr) = task.get("tags").and_then(|t| t.as_array()) {
+        get_clean_tags(tags_arr)
+    } else {
+        Vec::new()
+    };
+
+    if let Some(project) = task.get("project").and_then(|p| p.as_str()) {
+        clean_tags.push(project.to_string());
+    }
+
+    clean_tags.join(", ")
+}
+
+/// Agrega anotaciones a la tarea con el ID y Link de ADO
+pub fn add_annotations(task: &mut Value, ado_id: i64, ado_link: &str) {
+    let now_tw = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let annotation_ado = json!({
+        "entry": now_tw,
+        "description": format!("ADO ID: {ado_id}")
+    });
+    let annotation_link = json!({
+        "entry": now_tw,
+        "description": format!("ADO Link: {ado_link}")
+    });
+
+    if let Some(annotations) = task.get_mut("annotations").and_then(|a| a.as_array_mut()) {
+        annotations.push(annotation_ado);
+        annotations.push(annotation_link);
+    } else {
+        if let Some(obj) = task.as_object_mut() {
+            obj.insert("annotations".to_string(), json!([annotation_ado, annotation_link]));
+        }
+    }
+}
+
+/// Ejecuta 'task <id_or_uuid> export' para obtener el JSON de una tarea
+pub fn export_task(id_or_uuid: &str) -> crate::Result<Value> {
+    let output = Command::new("task")
+        .arg(id_or_uuid)
+        .arg("export")
+        .output()?;
+
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Failed to export task {id_or_uuid}: {err}").into());
+    }
+
+    let json_str = String::from_utf8_lossy(&output.stdout);
+    let mut tasks: Vec<Value> = serde_json::from_str(&json_str)?;
+    if tasks.is_empty() {
+        return Err(format!("No task found for {id_or_uuid}").into());
+    }
+    Ok(tasks.remove(0))
+}
+
+/// Obtiene los IDs de ADO de las tareas dependientes
+pub fn get_depends_ids(ids: &[Value]) -> Vec<String> {
+    let mut ado_ids = Vec::new();
+    for id_val in ids {
+        if let Some(id_str) = id_val.as_str() {
+            match export_task(id_str) {
+                Ok(dep_task) => {
+                    if let Some(annotations) = dep_task.get("annotations").and_then(|a| a.as_array()) {
+                        let ado_id = get_ado_id_from_annotations(annotations);
+                        if ado_id >= 0 {
+                            ado_ids.push(ado_id.to_string());
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Warning: Failed to export dependent task {id_str}: {e}");
+                }
+            }
+        }
+    }
+    ado_ids
+}
+
+/// Obtiene el ID de ADO usando el nuevo formato de anotación
+pub fn get_ado_id_from_annotations_new(annotations: &[Value]) -> i64 {
+    for ann in annotations {
+        if let Some(desc) = ann.get("description").and_then(|d| d.as_str()) {
+            if desc.starts_with("ADO ID: ") {
+                let first_part = desc.split(" | ").next().unwrap_or("");
+                let id_str = first_part.trim_start_matches("ADO ID: ");
+                if let Ok(id) = id_str.parse::<i64>() {
+                    return id;
+                }
+            }
+        }
+    }
+    -1
+}
+
+/// Obtiene el ID de ADO usando el antiguo formato de anotación
+pub fn get_ado_id_from_annotations_old(annotations: &[Value]) -> i64 {
+    for ann in annotations {
+        if let Some(desc) = ann.get("description").and_then(|d| d.as_str()) {
+            if desc.starts_with("ADO: ") {
+                let first_part = desc.split(" | ").next().unwrap_or("");
+                let id_str = first_part.trim_start_matches("ADO: ");
+                if let Ok(id) = id_str.parse::<i64>() {
+                    return id;
+                }
+            }
+        }
+    }
+    -1
+}
+
+/// Obtiene el ID de ADO desde las anotaciones
+pub fn get_ado_id_from_annotations(annotations: &[Value]) -> i64 {
+    let id = get_ado_id_from_annotations_new(annotations);
+    if id < 0 {
+        get_ado_id_from_annotations_old(annotations)
+    } else {
+        id
+    }
+}
+
+/// Comprueba si la tarea está en Azure DevOps
+pub fn has_in_ado(task: &Value) -> bool {
+    if let Some(tags) = task.get("tags").and_then(|t| t.as_array()) {
+        if tags.iter().any(|t| t.as_str() == Some("devops")) {
+            return true;
+        }
+    }
+    if let Some(annotations) = task.get("annotations").and_then(|a| a.as_array()) {
+        return get_ado_id_from_annotations(annotations) >= 0;
+    }
+    false
+}
+
+/// Crea o actualiza una tarea en Azure DevOps
+pub fn create_or_update_in_ado(task: &Value, ado_id: Option<i64>) -> crate::Result<Value> {
+    eprintln!("create_or_update_in_ado");
+    let ado_tags = build_ado_tags(task);
+    let ado_due = if let Some(due) = task.get("due").and_then(|d| d.as_str()) {
+        format_due(due)
+    } else {
+        "".to_string()
+    };
+
+    let description = task.get("description").and_then(|d| d.as_str()).unwrap_or("");
+    let title = get_title(description);
+    let description_html = format!("<pre>{description}</pre>");
+
+    let depends_arr = task.get("depends").and_then(|d| d.as_array());
+    info!("Dependencias: ({:?})", depends_arr);
+    let rel_ids = if let Some(deps) = depends_arr {
+        get_depends_ids(deps)
+    } else {
+        Vec::new()
+    };
+    info!("IDs relacionados: ({:?})", rel_ids);
+
+    match ado_id {
+        None => crate::devops::newdevops(
+            &title,
+            &description_html,
+            "hectormiuler.malpica@kyndryl.com",
+            &ado_tags,
+            &ado_due,
+            &rel_ids,
+            false, // verbose
+        ),
+        Some(id) => crate::devops::updatedevops(id, &title, &description_html, &ado_tags, &ado_due, &rel_ids),
+    }
+}
+
+/// Crea una tarea en Azure DevOps y le agrega las anotaciones necesarias
+pub fn create_in_ado(mut task: Value) -> crate::Result<Value> {
+    match create_or_update_in_ado(&task, None) {
+        Ok(result) => {
+            let ado_id = result.get("ID").and_then(|id| id.as_i64()).unwrap_or(-1);
+            let ado_link = result.get("Link").and_then(|l| l.as_str()).unwrap_or("");
+            add_annotations(&mut task, ado_id, ado_link);
+            Ok(task)
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            eprintln!("Error: No se pudo contactar a Azure DevOps para crear la tarea.");
+            Err(err)
+        }
+    }
+}
+
+/// Comprueba y actualiza los cambios en Azure DevOps si la tarea ya existe
+pub fn update_in_ado(new_task: &Value, original_task: &Value) {
+    info!("== update_in_ado ==");
+
+    let annotations = original_task.get("annotations").and_then(|a| a.as_array());
+    let ado_id = annotations.map(|a| get_ado_id_from_annotations(a)).unwrap_or(-1);
+    let in_ado = ado_id >= 0;
+    info!("In ADO?: {in_ado}");
+
+    if in_ado {
+        eprintln!("Esta en ADO, comprobando si cambio la descripcion o la fecha");
+        let desc_changed = original_task.get("description") != new_task.get("description");
+        let due_changed = original_task.get("due") != new_task.get("due");
+        let annotations_changed = original_task.get("annotations") != new_task.get("annotations");
+        let tags_changed = original_task.get("tags") != new_task.get("tags");
+        let depends_changed = original_task.get("depends") != new_task.get("depends");
+
+        if desc_changed || due_changed || annotations_changed || tags_changed || depends_changed {
+            if let Err(e) = create_or_update_in_ado(new_task, Some(ado_id)) {
+                eprintln!("No se pudo contactar a Azure DevOps para actualizar el ID {ado_id}. Error: {e}");
+            }
+        } else {
+            eprintln!("NO SE ENCONTRARON CAMBIOS");
+        }
+    }
+}
+
+/// Comprueba si una anotación ya existe o es de tipo ADO
+pub fn annotation_exists_or_is_ado(annotations: &[Value], description: &str) -> bool {
+    if description.starts_with("ADO") {
+        return true;
+    }
+    annotations
+        .iter()
+        .any(|a| a.get("description").and_then(|d| d.as_str()) == Some(description))
+}
+
+/// Cierra la tarea en Azure DevOps pasándola a Done
+pub fn complete_in_ado(task_to_return: &Value) {
+    if let Some(annotations) = task_to_return.get("annotations").and_then(|a| a.as_array()) {
+        let ado_id = get_ado_id_from_annotations(annotations);
+        if ado_id >= 0 {
+            if let Err(e) = crate::devops::updatestatedevops(ado_id, "Done") {
+                eprintln!("No se pudo contactar a Azure DevOps para cerrar el ID {ado_id}. Error: {e}");
+            }
+        }
+    }
+}
+
+/// Sincroniza el estado de progreso en Azure DevOps (In Progress / To Do)
+pub fn update_in_ado_status(task_to_return: &Value, was_active: bool, is_active: bool) {
+    if let Some(annotations) = task_to_return.get("annotations").and_then(|a| a.as_array()) {
+        let ado_id = get_ado_id_from_annotations(annotations);
+        if ado_id >= 0 {
+            // Caso A: Tarea iniciada (Active)
+            if !was_active && is_active {
+                if let Err(e) = crate::devops::updatestatedevops(ado_id, "In Progress") {
+                    eprintln!("No se pudo pasar el ID {ado_id} a In Progress en ADO. Error: {e}");
+                }
+            }
+            // Caso B: Tarea detenida
+            let status = task_to_return.get("status").and_then(|s| s.as_str()).unwrap_or("");
+            if was_active && !is_active && status == "pending" {
+                if let Err(e) = crate::devops::updatestatedevops(ado_id, "To Do") {
+                    eprintln!("No se pudo pasar el ID {ado_id} a To Do en ADO. Error: {e}");
+                }
+            }
+        }
+    }
+}
+
+/// Agrega como comentarios en ADO las nuevas anotaciones de Taskwarrior
+pub fn update_in_ado_add_history(task_to_return: &Value, original_task: &Value) {
+    if let Some(annotations) = task_to_return.get("annotations").and_then(|a| a.as_array()) {
+        let ado_id = get_ado_id_from_annotations(annotations);
+        eprintln!("ado_id: {ado_id}");
+        if ado_id < 0 {
+            return;
+        }
+
+        let orig_annotations = original_task
+            .get("annotations")
+            .and_then(|a| a.as_array())
+            .map(|a| a.as_slice())
+            .unwrap_or(&[]);
+
+        for ann in annotations {
+            if let Some(desc) = ann.get("description").and_then(|d| d.as_str()) {
+                let exist = annotation_exists_or_is_ado(orig_annotations, desc);
+                eprintln!("exist or is ADO: {exist} | desc: {desc}");
+                if !exist {
+                    if let Err(e) = crate::devops::addhistorydevops(ado_id, desc) {
+                        eprintln!("No se pudo agregar el comentario al ID {ado_id}. Error: {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Ejecuta el hook on-add leyendo de stdin y devolviendo la salida a stdout
+pub fn on_add(raw_input: &str) -> crate::Result<()> {
+    if raw_input.trim().is_empty() {
+        return Ok(());
+    }
+    let task: Value = serde_json::from_str(raw_input)?;
+    eprintln!("# ============================================");
+    eprintln!("{}", serde_json::to_string_pretty(&task)?);
+    eprintln!("# ============================================");
+
+    let has_devops = if let Some(tags) = task.get("tags").and_then(|t| t.as_array()) {
+        tags.iter().any(|t| t.as_str() == Some("devops"))
+    } else {
+        false
+    };
+
+    if !has_devops {
+        println!("{}", serde_json::to_string(&task)?);
+        return Ok(());
+    }
+
+    let final_task = create_in_ado(task)?;
+    println!("{}", serde_json::to_string(&final_task)?);
+    Ok(())
+}
+
+/// Ejecuta el hook on-modify leyendo de stdin y devolviendo la salida a stdout
+pub fn on_modify(raw_input: &str) -> crate::Result<()> {
+    if raw_input.trim().is_empty() {
+        return Ok(());
+    }
+
+    let lines: Vec<&str> = raw_input.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() < 2 {
+        if let Some(&last_line) = lines.last() {
+            println!("{last_line}");
+        }
+        return Ok(());
+    }
+
+    let original_task: Value = serde_json::from_str(lines[0])?;
+    let modified_task: Value = serde_json::from_str(lines[1])?;
+
+    eprintln!("# ORIGINAL ==============================================");
+    eprintln!("{}", serde_json::to_string_pretty(&original_task)?);
+    eprintln!("# MODIFICADO ============================================");
+    eprintln!("{}", serde_json::to_string_pretty(&modified_task)?);
+    eprintln!("# =======================================================");
+
+    let mut new_task = modified_task.clone();
+
+    let orig_has_devops = has_in_ado(&original_task);
+    let mod_has_devops = has_in_ado(&new_task);
+
+    if mod_has_devops {
+        eprintln!("La tarea esta en la web de devops");
+
+        if !orig_has_devops {
+            eprintln!("--- LOGIC 1: CREATE IN ADO ---");
+            new_task = create_in_ado(new_task)?;
+        } else {
+            info!("--- LOGIC 2: UPDATE INTEGRAL (EDIT) ---");
+            update_in_ado(&new_task, &original_task);
+        }
+
+        // --- LOGIC 3: COMPLETE IN ADO ---
+        let was_pending = original_task.get("status").and_then(|s| s.as_str()) != Some("completed");
+        let is_completed = new_task.get("status").and_then(|s| s.as_str()) == Some("completed");
+        if was_pending && is_completed {
+            complete_in_ado(&new_task);
+        }
+
+        // --- LOGIC 4: STATE SYNC (IN PROGRESS / TO DO) ---
+        let was_active = original_task.get("start").is_some();
+        let is_active = new_task.get("start").is_some();
+        let has_annotations = new_task.get("annotations").is_some();
+        if has_annotations {
+            update_in_ado_status(&new_task, was_active, is_active);
+        }
+
+        // --- LOGIC 5: ADD HISTORIC ANNOTATION FOR NEW ANNOTATIONS ---
+        if new_task.get("annotations").is_some() {
+            update_in_ado_add_history(&new_task, &original_task);
+        }
+    }
+
+    println!("{}", serde_json::to_string(&new_task)?);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_due() {
+        assert_eq!(format_due("20260711T073236Z"), "2026-07-11T07:32:36Z");
+        assert_eq!(format_due("2026-07-11T07:32:36Z"), "2026-07-11T07:32:36Z");
+        assert_eq!(format_due("short"), "short");
+    }
+
+    #[test]
+    fn test_get_clean_tags() {
+        let tags = json!(["devops", "emisor", "other"]);
+        let clean = get_clean_tags(tags.as_array().unwrap());
+        assert_eq!(clean, vec!["emisor", "other"]);
+    }
+
+    #[test]
+    fn test_get_title() {
+        assert_eq!(get_title("This is a description. And this is more."), "This is a description");
+        assert_eq!(get_title("Short description"), "Short description");
+        let long_desc = "a".repeat(100);
+        assert_eq!(get_title(&long_desc).len(), 95);
+    }
+
+    #[test]
+    fn test_get_ado_id_from_annotations() {
+        let ann_new = json!([
+            {"entry": "20260314T025934Z", "description": "ADO ID: 2862025"},
+            {"entry": "20260314T025935Z", "description": "Link: https://example.com"}
+        ]);
+        assert_eq!(get_ado_id_from_annotations(ann_new.as_array().unwrap()), 2862025);
+
+        let ann_old = json!([
+            {"entry": "20260314T025934Z", "description": "ADO: 123456"}
+        ]);
+        assert_eq!(get_ado_id_from_annotations(ann_old.as_array().unwrap()), 123456);
+
+        let ann_empty = json!([]);
+        assert_eq!(get_ado_id_from_annotations(ann_empty.as_array().unwrap()), -1);
+    }
+
+    #[test]
+    fn test_has_in_ado() {
+        let task_with_tag = json!({
+            "tags": ["devops", "emisor"]
+        });
+        assert!(has_in_ado(&task_with_tag));
+
+        let task_with_ann = json!({
+            "annotations": [{"description": "ADO ID: 2862025"}]
+        });
+        assert!(has_in_ado(&task_with_ann));
+
+        let task_without = json!({
+            "tags": ["emisor"],
+            "annotations": [{"description": "Some other annotation"}]
+        });
+        assert!(!has_in_ado(&task_without));
+    }
+}
