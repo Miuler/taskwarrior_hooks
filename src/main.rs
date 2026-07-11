@@ -29,12 +29,6 @@ enum Command {
         #[command(subcommand)]
         subcommand: TaskSubcommand,
     },
-    /// Hook on-modify de Taskwarrior (lee de stdin) - Compatible hacia atrás
-    #[command(name = "task-on-modify")]
-    TaskOnModify,
-    /// Hook on-add de Taskwarrior (lee de stdin) - Compatible hacia atrás
-    #[command(name = "task-on-add")]
-    TaskOnAdd,
 }
 
 #[derive(Subcommand)]
@@ -45,6 +39,22 @@ enum TaskSubcommand {
     /// Hook on-add de Taskwarrior (lee de stdin)
     #[command(name = "on-add")]
     OnAdd,
+    /// Importar tareas de ADO pendientes en Taskwarrior (o específicas por ID)
+    Import {
+        /// IDs de los work items específicos a importar
+        ids: Vec<i64>,
+    },
+    /// Regularizar tareas locales sincronizando las anotaciones y el UDA 'ado_id'
+    Regularize,
+    /// Validar la existencia de los tickets de ADO vinculados en Taskwarrior
+    Validate,
+    /// Reenviar/recrear tareas de Taskwarrior en Azure DevOps por sus IDs/UUIDs
+    Resend {
+        /// IDs o UUIDs de las tareas a reenviar
+        ids: Vec<String>,
+    },
+    /// Agregar un comentario (historial) a un work item
+    Addhistory { id: i64, history: String },
 }
 
 #[derive(Subcommand)]
@@ -100,22 +110,6 @@ enum DevopsSubcommand {
         tags: String,
         due_date: String,
     },
-    /// Agregar un comentario (historial) a un work item
-    Addhistory { id: i64, history: String },
-    /// Importar tareas de ADO pendientes en Taskwarrior (o específicas por ID)
-    Import {
-        /// IDs de los work items específicos a importar
-        ids: Vec<i64>,
-    },
-    /// Regularizar tareas locales sincronizando las anotaciones y el UDA 'ado_id'
-    Regularize,
-    /// Validar la existencia de los tickets de ADO vinculados en Taskwarrior
-    Validate,
-    /// Reenviar/recrear tareas de Taskwarrior en Azure DevOps por sus IDs/UUIDs
-    Resend {
-        /// IDs o UUIDs de las tareas a reenviar
-        ids: Vec<String>,
-    },
 }
 
 fn read_stdin() -> String {
@@ -136,27 +130,7 @@ fn main() {
         .unwrap();
     log::set_max_level(level);
 
-    // Intentar detectar si se ejecuta como hook por el nombre del ejecutable
-    let exe_name = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-        .unwrap_or_default();
 
-    if exe_name.contains("task_on_modify") || exe_name.contains("on-modify") {
-        let input = read_stdin();
-        if let Err(err) = on_modify(&input) {
-            eprintln!("error: {err}");
-            std::process::exit(1);
-        }
-        return;
-    } else if exe_name.contains("task_on_add") || exe_name.contains("on-add") {
-        let input = read_stdin();
-        if let Err(err) = on_add(&input) {
-            eprintln!("error: {err}");
-            std::process::exit(1);
-        }
-        return;
-    }
 
     let cli = Cli::parse();
 
@@ -187,27 +161,6 @@ fn main() {
                         }
                     })
             }
-            DevopsSubcommand::Addhistory { id, history } => {
-                addhistorydevops(id, &history)
-                    .map(|val| {
-                        if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-                            println!("{pretty}");
-                        }
-                    })
-            }
-            DevopsSubcommand::Import { ids } => {
-                let target = if ids.is_empty() { None } else { Some(ids) };
-                crate::taskwarrior_hooks::import_missing_tasks(target)
-            }
-            DevopsSubcommand::Regularize => {
-                crate::taskwarrior_hooks::regularize_tasks()
-            }
-            DevopsSubcommand::Validate => {
-                crate::taskwarrior_hooks::validate_tasks_existence()
-            }
-            DevopsSubcommand::Resend { ids } => {
-                crate::taskwarrior_hooks::resend_tasks_to_ado(ids)
-            }
         },
         Command::Task { subcommand } => match subcommand {
             TaskSubcommand::OnModify => {
@@ -218,15 +171,28 @@ fn main() {
                 let input = read_stdin();
                 on_add(&input)
             }
+            TaskSubcommand::Import { ids } => {
+                let target = if ids.is_empty() { None } else { Some(ids) };
+                crate::taskwarrior_hooks::import_missing_tasks(target)
+            }
+            TaskSubcommand::Regularize => {
+                crate::taskwarrior_hooks::regularize_tasks()
+            }
+            TaskSubcommand::Validate => {
+                crate::taskwarrior_hooks::validate_tasks_existence()
+            }
+            TaskSubcommand::Resend { ids } => {
+                crate::taskwarrior_hooks::resend_tasks_to_ado(ids)
+            }
+            TaskSubcommand::Addhistory { id, history } => {
+                addhistorydevops(id, &history)
+                    .map(|val| {
+                        if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+                            println!("{pretty}");
+                        }
+                    })
+            }
         },
-        Command::TaskOnModify => {
-            let input = read_stdin();
-            on_modify(&input)
-        }
-        Command::TaskOnAdd => {
-            let input = read_stdin();
-            on_add(&input)
-        }
     };
 
     if let Err(err) = result {
