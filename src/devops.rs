@@ -263,7 +263,25 @@ pub fn newdevops(
     }
     info!("body: {:?}", body);
 
-    let (_, res) = send(Method::POST, &url, "application/json-patch+json", Value::Array(body).to_string())?;
+    let (status, res) = send(Method::POST, &url, "application/json-patch+json", Value::Array(body.clone()).to_string())?;
+
+    let res = if status < 200 || status >= 300 {
+        if !rel_ids.is_empty() {
+            eprintln!("Warning: Failed to create task with relations (status {}). Retrying without relations...", status);
+            body.retain(|item| {
+                item.get("path").and_then(|p| p.as_str()) != Some("/relations/-")
+            });
+            let (status_no_rel, res_no_rel) = send(Method::POST, &url, "application/json-patch+json", Value::Array(body).to_string())?;
+            if status_no_rel < 200 || status_no_rel >= 300 {
+                return Err(format!("Failed to create task: status {} response {}", status_no_rel, res_no_rel).into());
+            }
+            res_no_rel
+        } else {
+            return Err(format!("Failed to create task: status {} response {}", status, res).into());
+        }
+    } else {
+        res
+    };
     if verbose {
         eprintln!("response: {res}");
     }

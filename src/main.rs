@@ -24,10 +24,27 @@ enum Command {
         #[command(subcommand)]
         subcommand: DevopsSubcommand,
     },
-    /// Hook on-modify de Taskwarrior (lee de stdin)
+    /// Operaciones de Taskwarrior (Hooks)
+    Task {
+        #[command(subcommand)]
+        subcommand: TaskSubcommand,
+    },
+    /// Hook on-modify de Taskwarrior (lee de stdin) - Compatible hacia atrás
+    #[command(name = "task-on-modify")]
     TaskOnModify,
-    /// Hook on-add de Taskwarrior (lee de stdin)
+    /// Hook on-add de Taskwarrior (lee de stdin) - Compatible hacia atrás
+    #[command(name = "task-on-add")]
     TaskOnAdd,
+}
+
+#[derive(Subcommand)]
+enum TaskSubcommand {
+    /// Hook on-modify de Taskwarrior (lee de stdin)
+    #[command(name = "on-modify")]
+    OnModify,
+    /// Hook on-add de Taskwarrior (lee de stdin)
+    #[command(name = "on-add")]
+    OnAdd,
 }
 
 #[derive(Subcommand)]
@@ -190,6 +207,16 @@ fn main() {
             }
             DevopsSubcommand::Resend { ids } => {
                 crate::taskwarrior_hooks::resend_tasks_to_ado(ids)
+            }
+        },
+        Command::Task { subcommand } => match subcommand {
+            TaskSubcommand::OnModify => {
+                let input = read_stdin();
+                on_modify(&input)
+            }
+            TaskSubcommand::OnAdd => {
+                let input = read_stdin();
+                on_add(&input)
             }
         },
         Command::TaskOnModify => {
