@@ -773,7 +773,7 @@ pub fn validate_tasks_existence() -> crate::Result<()> {
     let mut ado_to_tw: std::collections::HashMap<i64, Vec<Value>> = std::collections::HashMap::new();
     for task in &tasks {
         let status = task.get("status").and_then(|s| s.as_str()).unwrap_or("");
-        if status == "deleted" {
+        if status != "pending" {
             continue;
         }
         let id = get_ado_id(task);
@@ -783,7 +783,7 @@ pub fn validate_tasks_existence() -> crate::Result<()> {
     }
 
     if ado_to_tw.is_empty() {
-        println!("No hay tareas activas o completadas en Taskwarrior vinculadas a Azure DevOps.");
+        println!("No hay tareas activas en Taskwarrior vinculadas a Azure DevOps.");
         return Ok(());
     }
 
