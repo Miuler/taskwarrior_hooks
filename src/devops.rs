@@ -1,0 +1,363 @@
+// ---------------------------------------------------------------------------
+// HTTP
+// ---------------------------------------------------------------------------
+
+use reqwest::Method;
+use serde_json::{json, Value};
+
+const AUTHORIZATION: &str = "Basic ***REMOVED***";
+const ORG: &str = "Kyndryl";
+const PROJECT: &str = "BCP%20AS-41%20Transformation%20Mainframe";
+
+/// Envía una petición y devuelve (status, body como JSON). No falla por status
+/// de error (equivalente a `http ... -e -f` de nushell).
+fn send(method: Method, url: &str, content_type: &str, body: String) -> crate::Result<(u16, Value)> {
+    let res = reqwest::blocking::Client::new()
+        .request(method, url)
+        .header("Authorization", AUTHORIZATION)
+        .header("Content-Type", content_type)
+        .body(body)
+        .send()?;
+    let status = res.status().as_u16();
+    let text = res.text()?;
+    let body = serde_json::from_str(&text).unwrap_or(Value::Null);
+    Ok((status, body))
+}
+
+// ---------------------------------------------------------------------------
+// lsdevops
+// ---------------------------------------------------------------------------
+
+struct WorkItem {
+    id: i64,
+    r#type: String,
+    state: String,
+    assigned_to: String,
+    tags: String,
+    created_date: String,
+    changed_date: String,
+    title: String,
+    link: String,
+    history: String,
+}
+
+impl WorkItem {
+    fn pairs(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("ID", self.id.to_string()),
+            ("Type", self.r#type.clone()),
+            ("State", self.state.clone()),
+            ("AssignedTo", self.assigned_to.clone()),
+            ("Tags", self.tags.clone()),
+            ("CreatedDate", self.created_date.clone()),
+            ("ChangedDate", self.changed_date.clone()),
+            ("Title", self.title.clone()),
+            ("Link", self.link.clone()),
+            ("History", self.history.clone()),
+        ]
+    }
+}
+
+pub fn lsdevops(id: Option<i64>, long: bool, transposed: bool, verbose: bool) -> crate::Result<()> {
+    match id {
+        Some(id) => lsdevops_by_id(&[id], true, true, verbose),
+        None => lsdevops_all(long, transposed, verbose),
+    }
+}
+
+pub fn lsdevops_all(long: bool, transposed: bool, verbose: bool) -> crate::Result<()> {
+    let query_url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/wiql?api-version=7.1");
+
+    let wiql = "SELECT [System.Id] FROM WorkItems \
+        WHERE [System.State] <> 'Closed' \
+        AND [System.State] <> 'Cancelled' \
+        AND [System.State] <> 'Removed' \
+        AND [System.State] <> 'Done' \
+        AND ([System.AssignedTo] = @me OR [System.ChangedBy] = @me OR [System.CreatedBy] = @me) \
+        ORDER BY [System.ChangedDate] DESC";
+
+    let (_, res) = send(Method::POST, &query_url, "application/json", json!({ "query": wiql }).to_string())?;
+    if verbose {
+        eprintln!("response: {res}");
+    }
+
+    let ids: Vec<i64> = res["workItems"]
+        .as_array()
+        .map(|items| items.iter().filter_map(|wi| wi["id"].as_i64()).collect())
+        .unwrap_or_default();
+
+    if !ids.is_empty() {
+        lsdevops_by_id(&ids, transposed, long, verbose)?;
+    }
+    Ok(())
+}
+
+pub fn lsdevops_by_id(ids: &[i64], transposed: bool, long: bool, verbose: bool) -> crate::Result<()> {
+    let items_url = format!("https://dev.azure.com/{ORG}/_apis/wit/workitemsbatch?api-version=7.1");
+
+    let body = json!({
+        "ids": ids,
+        "fields": [
+            "System.Id", "System.WorkItemType", "System.AssignedTo", "System.Title",
+            "System.State", "System.Tags", "System.History", "System.ChangedDate",
+            "System.CreatedDate"
+        ]
+    });
+    let (_, items_res) = send(Method::POST, &items_url, "application/json", body.to_string())?;
+    if verbose {
+        eprintln!("response: {items_res}");
+    }
+
+    let full_data: Vec<WorkItem> = items_res["value"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    let id = item["id"].as_i64().unwrap_or_default();
+                    let f = &item["fields"];
+                    WorkItem {
+                        id,
+                        r#type: str_of(&f["System.WorkItemType"]),
+                        state: str_of(&f["System.State"]),
+                        assigned_to: str_of(&f["System.AssignedTo"]["displayName"]),
+                        tags: str_of(&f["System.Tags"]),
+                        created_date: format_date(&f["System.CreatedDate"]),
+                        changed_date: format_date(&f["System.ChangedDate"]),
+                        title: str_of(&f["System.Title"]),
+                        link: format!("https://dev.azure.com/{ORG}/{PROJECT}/_workitems/edit/{id}"),
+                        history: strip_html(&str_of(&f["System.History"])),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Si solo hay un id: detalle completo transpuesto
+    if ids.len() == 1 {
+        for item in &full_data {
+            print_transposed(&item.pairs());
+        }
+        return Ok(());
+    }
+
+    if transposed {
+        for item in &full_data {
+            print_transposed(&item.pairs());
+            println!();
+        }
+        return Ok(());
+    }
+
+    let columns: &[&str] = if long {
+        &["ID", "Type", "State", "AssignedTo", "Tags", "CreatedDate", "ChangedDate", "Title", "Link", "History"]
+    } else {
+        &["ID", "State", "CreatedDate", "AssignedTo", "Title", "Type", "Tags"]
+    };
+    let rows: Vec<Vec<String>> = full_data
+        .iter()
+        .map(|item| {
+            let pairs = item.pairs();
+            columns
+                .iter()
+                .map(|col| pairs.iter().find(|(k, _)| k == col).map(|(_, v)| v.clone()).unwrap_or_default())
+                .collect()
+        })
+        .collect();
+    print_table(columns, &rows);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// newdevops
+// ---------------------------------------------------------------------------
+
+pub fn newdevops(
+    titulo: &str,
+    descripcion: &str,
+    asignado: &str,
+    tags: &str,
+    due_date: &str,
+    rel_ids: &[String],
+    verbose: bool,
+) -> crate::Result<()> {
+    let url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workitems/$Task?api-version=7.1");
+
+    let mut body = vec![
+        json!({"op": "add", "path": "/fields/System.Title", "value": titulo}),
+        json!({"op": "add", "path": "/fields/System.Description", "value": descripcion}),
+        json!({"op": "add", "path": "/fields/System.AssignedTo", "value": asignado}),
+    ];
+
+    // Si pasaste IDs de relación, los agregamos como Parent (Hierarchy-Reverse)
+    for rel_id in rel_ids {
+        body.push(json!({
+            "op": "add",
+            "path": "/relations/-",
+            "value": {
+                "rel": "System.LinkTypes.Hierarchy-Reverse",
+                "url": format!("https://dev.azure.com/{ORG}/_apis/wit/workItems/{rel_id}"),
+                "attributes": { "comment": "Vínculo creado automáticamente desde Taskwarrior" }
+            }
+        }));
+    }
+
+    if !tags.is_empty() {
+        body.push(json!({"op": "add", "path": "/fields/System.Tags", "value": tags}));
+    }
+    if !due_date.is_empty() {
+        body.push(json!({"op": "add", "path": "/fields/Microsoft.VSTS.Scheduling.DueDate", "value": due_date}));
+    }
+
+    // Diagnóstico por stderr para no corromper el stdout que consume Taskwarrior
+    if verbose {
+        eprintln!("Creando tarea: {titulo} y asignando a {asignado}...");
+    }
+
+    let (_, res) = send(Method::POST, &url, "application/json-patch+json", Value::Array(body).to_string())?;
+    eprintln!("response: {res}");
+
+    let summary = json!({
+        "ID": res["id"],
+        "Title": res["fields"]["System.Title"],
+        "AssignedTo": res["fields"]["System.AssignedTo"]["displayName"],
+        "State": res["fields"]["System.State"],
+        "Link": format!("https://dev.azure.com/{ORG}/{PROJECT}/_workitems/edit/{}", res["id"]),
+        "ApiUrl": res["url"],
+    });
+    println!("{}", serde_json::to_string_pretty(&summary)?);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// updatestatedevops
+// ---------------------------------------------------------------------------
+
+pub fn updatestatedevops(id: i64, estado: &str) -> crate::Result<()> {
+    let url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workitems/{id}?api-version=7.1");
+
+    let body = json!([{"op": "add", "path": "/fields/System.State", "value": estado}]);
+
+    eprintln!("Actualizando ADO ID {id} al estado: {estado}...");
+
+    let (_, res) = send(Method::PATCH, &url, "application/json-patch+json", body.to_string())?;
+    eprintln!("response: {res}");
+
+    let summary = json!({"ID": res["id"], "State": res["fields"]["System.State"]});
+    println!("{}", serde_json::to_string_pretty(&summary)?);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// updatedevops
+// ---------------------------------------------------------------------------
+
+pub fn updatedevops(id: i64, titulo: &str, descripcion: &str, tags: &str, due_date: &str) -> crate::Result<()> {
+    let url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workitems/{id}?api-version=7.1");
+
+    let mut body = vec![
+        json!({"op": "add", "path": "/fields/System.Title", "value": titulo}),
+        json!({"op": "add", "path": "/fields/System.Description", "value": descripcion}),
+    ];
+    if !tags.is_empty() {
+        body.push(json!({"op": "add", "path": "/fields/System.Tags", "value": tags}));
+    }
+    if !due_date.is_empty() {
+        body.push(json!({"op": "add", "path": "/fields/Microsoft.VSTS.Scheduling.DueDate", "value": due_date}));
+    }
+
+    eprintln!("Actualizando ADO ID {id} con la nueva descripción y datos...");
+
+    let (_, res) = send(Method::PATCH, &url, "application/json-patch+json", Value::Array(body).to_string())?;
+    eprintln!("response: {res}");
+
+    let summary = json!({
+        "ID": res["id"],
+        "Title": res["fields"]["System.Title"],
+        "State": res["fields"]["System.State"],
+    });
+    println!("{}", serde_json::to_string_pretty(&summary)?);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// addhistorydevops
+// ---------------------------------------------------------------------------
+
+pub fn addhistorydevops(id: i64, history: &str) -> crate::Result<()> {
+    let url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workItems/{id}/comments?api-version=7.1-preview.3");
+    let json_body = json!({"text": history}).to_string();
+
+    eprintln!("url: {url}");
+    eprintln!("json_body: {json_body}");
+
+    let (status, res) = send(Method::POST, &url, "application/json", json_body)?;
+    eprintln!("response: {res}");
+
+    let summary = json!({"ID": id, "Comment": history, "Status": status});
+    println!("{}", serde_json::to_string_pretty(&summary)?);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Utilidades
+// ---------------------------------------------------------------------------
+
+fn str_of(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_string()
+}
+
+/// Formatea una fecha ISO de ADO como '%Y-%m-%d'
+fn format_date(v: &Value) -> String {
+    v.as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+/// Elimina etiquetas HTML (equivalente a `str replace -a -r '<[^>]+>' ''`)
+fn strip_html(input: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in input.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
+fn print_transposed(pairs: &[(&'static str, String)]) {
+    let width = pairs.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+    for (key, value) in pairs {
+        println!("{key:<width$} | {value}");
+    }
+}
+
+fn print_table(headers: &[&str], rows: &[Vec<String>]) {
+    let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
+    for row in rows {
+        for (i, cell) in row.iter().enumerate() {
+            widths[i] = widths[i].max(cell.chars().count());
+        }
+    }
+
+    let line = |cells: Vec<String>| {
+        let padded: Vec<String> = cells
+            .iter()
+            .zip(&widths)
+            .map(|(cell, w)| format!("{cell:<width$}", width = w + cell.len() - cell.chars().count()))
+            .collect();
+        println!("| {} |", padded.join(" | "));
+    };
+
+    line(headers.iter().map(|h| h.to_string()).collect());
+    let separator: Vec<String> = widths.iter().map(|w| "-".repeat(*w)).collect();
+    println!("|-{}-|", separator.join("-|-"));
+    for row in rows {
+        line(row.clone());
+    }
+}
