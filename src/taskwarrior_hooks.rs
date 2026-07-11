@@ -860,9 +860,39 @@ pub fn resend_tasks_to_ado(identifiers: Vec<String>) -> crate::Result<()> {
 
     let mut updated_tasks = Vec::new();
 
+    // Extraer todos los IDs de ADO de las tareas para verificar si ya existen en ADO
+    let mut ado_ids = Vec::new();
+    for task in &tasks {
+        let ado_id = get_ado_id(task);
+        if ado_id >= 0 {
+            ado_ids.push(ado_id);
+        }
+    }
+
+    // Verificar cuáles de estos IDs realmente existen en ADO
+    let mut existing_ado_ids = std::collections::HashSet::new();
+    if !ado_ids.is_empty() {
+        if let Ok(batch_res) = crate::devops::get_workitems_batch(&ado_ids) {
+            if let Some(items) = batch_res["value"].as_array() {
+                for item in items {
+                    if let Some(id) = item["id"].as_i64() {
+                        existing_ado_ids.insert(id);
+                    }
+                }
+            }
+        }
+    }
+
     for mut task in tasks {
         let desc = task.get("description").and_then(|d| d.as_str()).unwrap_or("");
         let local_id = task.get("id").and_then(|id| id.as_i64()).unwrap_or(0);
+        let current_ado_id = get_ado_id(&task);
+
+        // Si ya tiene un ID de ADO y este ID existe en ADO, no volver a crearlo
+        if current_ado_id >= 0 && existing_ado_ids.contains(&current_ado_id) {
+            println!("✓ Tarea ID {local_id} ya existe en ADO con el ID {current_ado_id}. Se omite la recreación.");
+            continue;
+        }
         
         eprintln!("Reenviando tarea local ID {local_id} ('{desc}') a ADO...");
 
