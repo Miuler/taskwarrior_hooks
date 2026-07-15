@@ -205,11 +205,11 @@ fn main() {
         Command::Task { subcommand } => match subcommand {
             TaskSubcommand::OnModify => {
                 let input = read_stdin();
-                on_modify(&input)
+                on_modify(&input).map(|json| println!("{json}"))
             }
             TaskSubcommand::OnAdd => {
                 let input = read_stdin();
-                on_add(&input)
+                on_add(&input).map(|json| println!("{json}"))
             }
             TaskSubcommand::Import { ids } => {
                 let target = if ids.is_empty() { None } else { Some(ids) };

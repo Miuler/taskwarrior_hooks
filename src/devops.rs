@@ -25,21 +25,32 @@ fn send(method: Method, url: &str, content_type: &str, body: String) -> crate::R
     Ok((status, body))
 }
 
-fn is_workitem_deleted_response(status: u16, body: &Value) -> bool {
+fn check_ado_error_response(status: u16, body: &Value) -> Result<(), String> {
     if status == 404 {
-        return true;
+        return Err("ADO_WORKITEM_DELETED".to_string());
     }
     if let Some(msg) = body.get("message").and_then(|m| m.as_str()) {
         if msg.contains("does not exist") || msg.contains("TF401232") {
-            return true;
+            return Err("ADO_WORKITEM_DELETED".to_string());
         }
     }
     if let Some(type_key) = body.get("typeKey").and_then(|t| t.as_str()) {
         if type_key == "WorkItemUnauthorizedAccessException" {
-            return true;
+            return Err("ADO_WORKITEM_DELETED".to_string());
+        }
+        if type_key == "RuleValidationException" {
+            let msg = body.get("message").and_then(|m| m.as_str()).unwrap_or("Error de validación de regla desconocido");
+            return Err(format!("Regla de ADO no cumplida: {}", msg));
         }
     }
-    false
+
+    // 3. Cualquier otro error HTTP no exitoso
+    if status < 200 || status >= 300 {
+        let msg = body.get("message").and_then(|m| m.as_str()).unwrap_or("Sin mensaje");
+        return Err(format!("Error HTTP {} de ADO: {}", status, msg));
+    }
+
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -317,8 +328,23 @@ pub fn updatestatedevops(id: i64, estado: &str) -> crate::Result<Value> {
     let (status, res) = send(Method::PATCH, &url, "application/json-patch+json", body.to_string())?;
     info!("response: {res}");
 
-    if is_workitem_deleted_response(status, &res) {
-        return Err("ADO_WORKITEM_DELETED".into());
+    if let Err(e) = check_ado_error_response(status, &res) {
+        if estado == "Done" {
+            let get_url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workitems/{id}?api-version=7.1");
+            if let Ok((get_status, get_res)) = send(Method::GET, &get_url, "application/json", String::new()) {
+                if check_ado_error_response(get_status, &get_res).is_ok() {
+                    if let Some(current_state) = get_res["fields"]["System.State"].as_str() {
+                        let final_states = ["Closed"];
+                        if final_states.contains(&current_state) {
+                            info!("ADO ID {id} ya está en un estado final ({current_state}). Omitiendo error de actualización.");
+                            let summary = json!({"ID": id, "State": current_state});
+                            return Ok(summary);
+                        }
+                    }
+                }
+            }
+        }
+        return Err(e.into());
     }
 
     let summary = json!({"ID": res["id"], "State": res["fields"]["System.State"]});
@@ -362,8 +388,8 @@ pub fn updatedevops(id: i64, titulo: &str, descripcion: &str, tags: &str, due_da
     let (status, res) = send(Method::PATCH, &url, "application/json-patch+json", Value::Array(body).to_string())?;
     info!("response: {res}");
 
-    if is_workitem_deleted_response(status, &res) {
-        return Err("ADO_WORKITEM_DELETED".into());
+    if let Err(e) = check_ado_error_response(status, &res) {
+        return Err(e.into());
     }
 
     let summary = json!({
@@ -388,8 +414,8 @@ pub fn addhistorydevops(id: i64, history: &str) -> crate::Result<Value> {
     let (status, res) = send(Method::POST, &url, "application/json", json_body)?;
     info!("response: {res}");
 
-    if is_workitem_deleted_response(status, &res) {
-        return Err("ADO_WORKITEM_DELETED".into());
+    if let Err(e) = check_ado_error_response(status, &res) {
+        return Err(e.into());
     }
 
     let summary = json!({"ID": id, "Comment": history, "Status": status});

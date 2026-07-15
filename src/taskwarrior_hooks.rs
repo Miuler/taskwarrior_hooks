@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::process::Command;
+use std::string::ToString;
 use log::info;
 
 /// Formatea una fecha en formato Taskwarrior (ej. 20260711T073236Z) a formato ADO (2026-07-11T07:32:36Z)
@@ -350,10 +351,11 @@ pub fn update_in_ado_add_history(task_to_return: &Value, original_task: &Value) 
     Ok(())
 }
 
+const  EMPTY: &str = "";
 /// Ejecuta el hook on-add leyendo de stdin y devolviendo la salida a stdout
-pub fn on_add(raw_input: &str) -> crate::Result<()> {
+pub fn on_add(raw_input: &str) -> crate::Result<String> {
     if raw_input.trim().is_empty() {
-        return Ok(());
+        return Ok(EMPTY.to_string());
     }
     let task: Value = serde_json::from_str(raw_input)?;
     info!("# ============================================");
@@ -370,12 +372,13 @@ pub fn on_add(raw_input: &str) -> crate::Result<()> {
 
     if !has_devops || already_has_ado {
         info!("{}", serde_json::to_string(&task)?);
-        return Ok(());
+        return Ok(EMPTY.to_string());
     }
 
     let final_task = create_in_ado(task)?;
-    info!("{}", serde_json::to_string(&final_task)?);
-    Ok(())
+    let json = serde_json::to_string(&final_task)?;
+    info!("{}", json);
+    Ok(json)
 }
 
 /// Desvincula una tarea de Azure DevOps eliminando el tag devops y las anotaciones relacionadas
@@ -399,9 +402,9 @@ pub fn unlink_task_from_ado(task: &mut Value) {
 }
 
 /// Ejecuta el hook on-modify leyendo de stdin y devolviendo la salida a stdout
-pub fn on_modify(raw_input: &str) -> crate::Result<()> {
+pub fn on_modify(raw_input: &str) -> crate::Result<String> {
     if raw_input.trim().is_empty() {
-        return Ok(());
+        return Ok(EMPTY.to_string());
     }
 
     let lines: Vec<&str> = raw_input.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -409,7 +412,7 @@ pub fn on_modify(raw_input: &str) -> crate::Result<()> {
         if let Some(&last_line) = lines.last() {
             info!("{last_line}");
         }
-        return Ok(());
+        return Ok(EMPTY.to_string());
     }
 
     let original_task: Value = serde_json::from_str(lines[0])?;
@@ -439,7 +442,7 @@ pub fn on_modify(raw_input: &str) -> crate::Result<()> {
                     info!("ADVERTENCIA: El work item no existe en ADO. Desvinculando la tarea localmente...");
                     unlink_task_from_ado(&mut new_task);
                     info!("{}", serde_json::to_string(&new_task)?);
-                    return Ok(());
+                    return Ok(EMPTY.to_string());
                 }
                 Err(e) => {
                     return Err(e);
@@ -502,8 +505,9 @@ pub fn on_modify(raw_input: &str) -> crate::Result<()> {
         }
     }
 
-    info!("{}", serde_json::to_string(&new_task)?);
-    Ok(())
+    let json = serde_json::to_string(&new_task)?;
+    info!("{}", json);
+    Ok(json)
 }
 
 /// Obtiene todos los IDs de ADO registrados en las tareas de Taskwarrior (incluyendo múltiples IDs por tarea)
@@ -998,6 +1002,11 @@ mod tests {
 
         let task_with_ann = json!({
             "annotations": [{"description": "ADO ID: 2862025"}]
+        });
+        assert!(has_in_ado(&task_with_ann));
+
+        let task_with_ann = json!({
+            "annotations": [{"description": "ADO: 2862025"}]
         });
         assert!(has_in_ado(&task_with_ann));
 
