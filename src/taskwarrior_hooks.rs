@@ -4,7 +4,7 @@ use std::string::ToString;
 use log::info;
 
 /// Formatea una fecha en formato Taskwarrior (ej. 20260711T073236Z) a formato ADO (2026-07-11T07:32:36Z)
-pub fn format_due(due: &str) -> String {
+fn format_due(due: &str) -> String {
     if due.len() >= 15 && !due.contains('-') && !due.contains(':') {
         let y = &due[0..4];
         let mon = &due[4..6];
@@ -19,7 +19,7 @@ pub fn format_due(due: &str) -> String {
 }
 
 /// Filtra los tags de la tarea eliminando "devops"
-pub fn get_clean_tags(tags: &[Value]) -> Vec<String> {
+fn get_clean_tags(tags: &[Value]) -> Vec<String> {
     tags.iter()
         .filter_map(|t| t.as_str())
         .filter(|&t| t != "devops")
@@ -28,7 +28,7 @@ pub fn get_clean_tags(tags: &[Value]) -> Vec<String> {
 }
 
 /// Obtiene el título de la descripción (hasta el primer punto y máximo 95 caracteres)
-pub fn get_title(description: &str) -> String {
+fn get_title(description: &str) -> String {
     let title = if let Some(pos) = description.find('.') {
         &description[..pos]
     } else {
@@ -43,7 +43,7 @@ pub fn get_title(description: &str) -> String {
 }
 
 /// Construye el string de tags para ADO
-pub fn build_ado_tags(task: &Value) -> String {
+fn build_ado_tags(task: &Value) -> String {
     let mut clean_tags = if let Some(tags_arr) = task.get("tags").and_then(|t| t.as_array()) {
         get_clean_tags(tags_arr)
     } else {
@@ -58,7 +58,7 @@ pub fn build_ado_tags(task: &Value) -> String {
 }
 
 /// Agrega anotaciones a la tarea con el ID y Link de ADO
-pub fn add_annotations(task: &mut Value, ado_id: i64, ado_link: &str) {
+fn add_annotations(task: &mut Value, ado_id: i64, ado_link: &str) {
     let now_tw = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let annotation_ado = json!({
         "entry": now_tw,
@@ -80,7 +80,7 @@ pub fn add_annotations(task: &mut Value, ado_id: i64, ado_link: &str) {
 }
 
 /// Ejecuta 'task <id_or_uuid> export' para obtener el JSON de una tarea
-pub fn export_task(id_or_uuid: &str) -> crate::Result<Value> {
+fn export_task(id_or_uuid: &str) -> crate::Result<Value> {
     let output = Command::new("task")
         .arg(id_or_uuid)
         .arg("export")
@@ -100,7 +100,7 @@ pub fn export_task(id_or_uuid: &str) -> crate::Result<Value> {
 }
 
 /// Obtiene los IDs de ADO de las tareas dependientes
-pub fn get_depends_ids(ids: &[Value]) -> Vec<String> {
+fn get_depends_ids(ids: &[Value]) -> Vec<String> {
     let mut ado_ids = Vec::new();
     for id_val in ids {
         if let Some(id_str) = id_val.as_str() {
@@ -123,7 +123,7 @@ pub fn get_depends_ids(ids: &[Value]) -> Vec<String> {
 }
 
 /// Obtiene el ID de ADO usando el nuevo formato de anotación
-pub fn get_ado_id_from_annotations_new(annotations: &[Value]) -> i64 {
+fn get_ado_id_from_annotations_new(annotations: &[Value]) -> i64 {
     for ann in annotations {
         if let Some(desc) = ann.get("description").and_then(|d| d.as_str()) {
             if desc.starts_with("ADO ID: ") {
@@ -139,7 +139,7 @@ pub fn get_ado_id_from_annotations_new(annotations: &[Value]) -> i64 {
 }
 
 /// Obtiene el ID de ADO usando el antiguo formato de anotación
-pub fn get_ado_id_from_annotations_old(annotations: &[Value]) -> i64 {
+fn get_ado_id_from_annotations_old(annotations: &[Value]) -> i64 {
     for ann in annotations {
         if let Some(desc) = ann.get("description").and_then(|d| d.as_str()) {
             if desc.starts_with("ADO: ") {
@@ -155,7 +155,7 @@ pub fn get_ado_id_from_annotations_old(annotations: &[Value]) -> i64 {
 }
 
 /// Obtiene el ID de ADO desde las anotaciones
-pub fn get_ado_id_from_annotations(annotations: &[Value]) -> i64 {
+fn get_ado_id_from_annotations(annotations: &[Value]) -> i64 {
     let id = get_ado_id_from_annotations_new(annotations);
     if id < 0 {
         get_ado_id_from_annotations_old(annotations)
@@ -165,7 +165,7 @@ pub fn get_ado_id_from_annotations(annotations: &[Value]) -> i64 {
 }
 
 /// Obtiene el ID de ADO desde el UDA 'ado_id' o 'ADO_ID', y si no existe, desde las anotaciones
-pub fn get_ado_id(task: &Value) -> i64 {
+fn get_ado_id(task: &Value) -> i64 {
     if let Some(ado_id_val) = task.get("ado_id") {
         if let Some(id) = ado_id_val.as_i64() {
             return id;
@@ -194,7 +194,7 @@ pub fn get_ado_id(task: &Value) -> i64 {
 }
 
 /// Comprueba si la tarea está en Azure DevOps
-pub fn has_in_ado(task: &Value) -> bool {
+fn has_in_ado(task: &Value) -> bool {
     if let Some(tags) = task.get("tags").and_then(|t| t.as_array()) {
         if tags.iter().any(|t| t.as_str() == Some("devops")) {
             return true;
@@ -204,7 +204,7 @@ pub fn has_in_ado(task: &Value) -> bool {
 }
 
 /// Crea o actualiza una tarea en Azure DevOps
-pub fn create_or_update_in_ado(task: &Value, ado_id: Option<i64>) -> crate::Result<Value> {
+fn create_or_update_in_ado(task: &Value, ado_id: Option<i64>) -> crate::Result<Value> {
     info!("create_or_update_in_ado");
     let ado_tags = build_ado_tags(task);
     let ado_due = if let Some(due) = task.get("due").and_then(|d| d.as_str()) {
@@ -241,7 +241,7 @@ pub fn create_or_update_in_ado(task: &Value, ado_id: Option<i64>) -> crate::Resu
 }
 
 /// Crea una tarea en Azure DevOps y le agrega las anotaciones necesarias
-pub fn create_in_ado(mut task: Value) -> crate::Result<Value> {
+fn create_in_ado(mut task: Value) -> crate::Result<Value> {
     match create_or_update_in_ado(&task, None) {
         Ok(result) => {
             let ado_id = result.get("ID").and_then(|id| id.as_i64()).unwrap_or(-1);
@@ -258,7 +258,7 @@ pub fn create_in_ado(mut task: Value) -> crate::Result<Value> {
     }
 }
 
-pub fn update_in_ado(new_task: &Value, original_task: &Value) -> crate::Result<()> {
+fn update_in_ado(new_task: &Value, original_task: &Value) -> crate::Result<()> {
     info!("== update_in_ado ==");
 
     let annotations = original_task.get("annotations").and_then(|a| a.as_array());
@@ -284,7 +284,7 @@ pub fn update_in_ado(new_task: &Value, original_task: &Value) -> crate::Result<(
 }
 
 /// Comprueba si una anotación ya existe o es de tipo ADO
-pub fn annotation_exists_or_is_ado(annotations: &[Value], description: &str) -> bool {
+fn annotation_exists_or_is_ado(annotations: &[Value], description: &str) -> bool {
     if description.starts_with("ADO") {
         return true;
     }
@@ -294,7 +294,7 @@ pub fn annotation_exists_or_is_ado(annotations: &[Value], description: &str) -> 
 }
 
 /// Cierra la tarea en Azure DevOps pasándola a Done
-pub fn complete_in_ado(task_to_return: &Value) -> crate::Result<()> {
+fn complete_in_ado(task_to_return: &Value) -> crate::Result<()> {
     if let Some(annotations) = task_to_return.get("annotations").and_then(|a| a.as_array()) {
         let ado_id = get_ado_id_from_annotations(annotations);
         if ado_id >= 0 {
@@ -305,7 +305,7 @@ pub fn complete_in_ado(task_to_return: &Value) -> crate::Result<()> {
 }
 
 /// Sincroniza el estado de progreso en Azure DevOps (In Progress / To Do)
-pub fn update_in_ado_status(task_to_return: &Value, was_active: bool, is_active: bool) -> crate::Result<()> {
+fn update_in_ado_status(task_to_return: &Value, was_active: bool, is_active: bool) -> crate::Result<()> {
     if let Some(annotations) = task_to_return.get("annotations").and_then(|a| a.as_array()) {
         let ado_id = get_ado_id_from_annotations(annotations);
         if ado_id >= 0 {
@@ -324,7 +324,7 @@ pub fn update_in_ado_status(task_to_return: &Value, was_active: bool, is_active:
 }
 
 /// Agrega como comentarios en ADO las nuevas anotaciones de Taskwarrior
-pub fn update_in_ado_add_history(task_to_return: &Value, original_task: &Value) -> crate::Result<()> {
+fn update_in_ado_add_history(task_to_return: &Value, original_task: &Value) -> crate::Result<()> {
     if let Some(annotations) = task_to_return.get("annotations").and_then(|a| a.as_array()) {
         let ado_id = get_ado_id_from_annotations(annotations);
         info!("ado_id: {ado_id}");
@@ -382,7 +382,7 @@ pub fn on_add(raw_input: &str) -> crate::Result<String> {
 }
 
 /// Desvincula una tarea de Azure DevOps eliminando el tag devops y las anotaciones relacionadas
-pub fn unlink_task_from_ado(task: &mut Value) {
+fn unlink_task_from_ado(task: &mut Value) {
     if let Some(obj) = task.as_object_mut() {
         obj.remove("ado_id");
         obj.remove("ADO_ID");
