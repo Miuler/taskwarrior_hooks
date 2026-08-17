@@ -1,0 +1,177 @@
+sequenceDiagram
+    autonumber
+    title Flujos y Secuencia de Eventos en Taskwarrior Hooks
+
+    participant TW as Taskwarrior CLI / Stdin
+    participant Main as CLI / main.rs
+    participant Hooks as taskwarrior_hooks.rs
+    participant Util as taskwarrior_hooks::util
+    participant DevOps as devops.rs (API Client)
+    participant ADO as Azure DevOps REST API
+
+    %% ==========================================
+    %% 1. Hook on-add
+    %% ==========================================
+    rect rgb(240, 248, 255)
+    note over TW, ADO: 1. Hook on_add (Creación de nueva tarea en Taskwarrior)
+    TW->>Main: Ejecuta hook on-add con JSON en stdin
+    Main->>Hooks: on_add(raw_input)
+    Hooks->>Util: get_ado_id(&task)
+    alt Tarea tiene tag 'devops' y NO tiene ADO ID previo
+        Hooks->>Util: create_in_ado(task)
+        Util->>DevOps: newdevops(title, desc_html, asignado, tags, due, rel_ids)
+        DevOps->>ADO: POST /_apis/wit/workitems/$Task
+        ADO-->>DevOps: 200 OK (ID, Link, Fields)
+        DevOps-->>Util: Work Item Summary (ID, Link)
+        Util->>Util: add_annotations(&mut task, ado_id, ado_link)
+        Util->>Util: task["ado_id"] = ado_id
+        Util-->>Hooks: Tarea modificada con ID y Anotaciones
+        Hooks-->>Main: JSON de la tarea actualizada
+        Main-->>TW: Stdout JSON para persistir en Taskwarrior
+    else No tiene tag 'devops' o ya tiene ADO ID
+        Hooks-->>Main: "" (Cadena vacía)
+        Main-->>TW: Sin cambios
+    end
+    end
+
+    %% ==========================================
+    %% 2. Hook on-modify
+    %% ==========================================
+    rect rgb(255, 250, 240)
+    note over TW, ADO: 2. Hook on_modify (Modificación / Transición de estados)
+    TW->>Main: Ejecuta hook on-modify (original_task \n modified_task)
+    Main->>Hooks: on_modify(raw_input)
+    Hooks->>Util: has_in_ado(original_task) / has_in_ado(new_task)
+
+    alt Caso A: No estaba en ADO y ahora tiene tag 'devops' / ADO ID
+        Hooks->>Util: create_in_ado(new_task)
+        Util->>DevOps: newdevops(...)
+        DevOps->>ADO: POST /_apis/wit/workitems/$Task
+        ADO-->>DevOps: 200 OK (ID, Link)
+        DevOps-->>Util: Work Item Summary
+        Util-->>Hooks: new_task actualizada
+    else Caso B: Ya estaba vinculada a ADO
+        opt Modificación de campos (description, due, tags, depends, annotations)
+            Hooks->>Util: update_in_ado(&new_task, &original_task)
+            Util->>DevOps: updatedevops(ado_id, title, desc_html, tags, due, rel_ids)
+            DevOps->>ADO: PATCH /_apis/wit/workitems/{id}
+            ADO-->>DevOps: 200 OK
+        end
+
+        opt Tarea completada (status cambió a 'completed')
+            Hooks->>Util: complete_in_ado(&new_task)
+            Util->>DevOps: updatestatedevops(ado_id, "Done")
+            DevOps->>ADO: PATCH /_apis/wit/workitems/{id} (State: Done)
+            ADO-->>DevOps: 200 OK
+        end
+
+        opt Cambio de estado activo (start agregado o removido)
+            Hooks->>Util: update_in_ado_status(&new_task, was_active, is_active)
+            alt Inició tarea (start presente)
+                Util->>DevOps: updatestatedevops(ado_id, "In Progress")
+                DevOps->>ADO: PATCH /_apis/wit/workitems/{id} (State: In Progress)
+            else Detuvo tarea y sigue pending
+                Util->>DevOps: updatestatedevops(ado_id, "To Do")
+                DevOps->>ADO: PATCH /_apis/wit/workitems/{id} (State: To Do)
+            end
+            ADO-->>DevOps: 200 OK
+        end
+
+        opt Nuevas anotaciones agregadas localmente
+            Hooks->>Util: update_in_ado_add_history(&new_task, &original_task)
+            Util->>DevOps: addhistorydevops(ado_id, comment)
+            DevOps->>ADO: POST /_apis/wit/workItems/{id}/comments
+            ADO-->>DevOps: 200 OK
+        end
+    end
+
+    opt Manejo de error ADO_WORKITEM_DELETED (Work item eliminado en ADO)
+        Hooks->>Util: unlink_task_from_ado(&mut new_task)
+        Hooks->>Util: create_in_ado(new_task) [Recrea en ADO]
+    end
+
+    Hooks-->>Main: JSON de la tarea modificada
+    Main-->>TW: Stdout JSON
+    end
+
+    %% ==========================================
+    %% 3. Importación de tareas faltantes
+    %% ==========================================
+    rect rgb(245, 255, 245)
+    note over TW, ADO: 3. import_missing_tasks (Sincronización ADO -> Taskwarrior)
+    Main->>Hooks: import_missing_tasks(target_ids)
+    alt target_ids es None (Importar todas las pendientes)
+        Hooks->>DevOps: get_active_workitem_ids()
+        DevOps->>ADO: POST /_apis/wit/wiql (Query items activos)
+        ADO-->>DevOps: Lista de IDs activos
+        DevOps-->>Hooks: ado_ids
+        Hooks->>Hooks: get_taskwarrior_ado_ids() [Ejecuta 'task export']
+        Hooks->>Hooks: Filtra IDs que no existen en Taskwarrior
+    else target_ids contiene IDs específicos
+        Hooks->>Hooks: Usa target_ids directamente
+    end
+    Hooks->>DevOps: get_workitems_batch(&missing_ids)
+    DevOps->>ADO: POST /_apis/wit/workitemsbatch
+    ADO-->>DevOps: Detalle de work items
+    DevOps-->>Hooks: JSON de work items
+    Hooks->>Hooks: Mapea a formato Taskwarrior (título, tags, UDA, annotations)
+    Hooks->>TW: Ejecuta 'task import' vía Stdin
+    TW-->>Hooks: Tareas importadas con éxito
+    end
+
+    %% ==========================================
+    %% 4. Regularización y Validación de consistencia
+    %% ==========================================
+    rect rgb(255, 245, 255)
+    note over TW, ADO: 4. regularize_tasks y validate_tasks_existence
+    Main->>Hooks: regularize_tasks()
+    Hooks->>TW: Ejecuta 'task export'
+    TW-->>Hooks: Tareas locales
+    Hooks->>Hooks: Detecta y repara inconsistencias entre UDA 'ado_id' y anotaciones
+    opt Existen tareas con datos faltantes
+        Hooks->>TW: Ejecuta 'task import' con tareas regularizadas
+    end
+
+    Main->>Hooks: validate_tasks_existence()
+    Hooks->>TW: Ejecuta 'task export'
+    TW-->>Hooks: Tareas locales con ADO ID
+    Hooks->>DevOps: get_workitems_batch(&ado_ids)
+    DevOps->>ADO: POST /_apis/wit/workitemsbatch
+    ADO-->>DevOps: Work items existentes
+    Hooks->>Hooks: Reporta tickets faltantes/eliminados en ADO
+    end
+
+    %% ==========================================
+    %% 5. Reenvío y Recreación de tareas
+    %% ==========================================
+    rect rgb(255, 255, 240)
+    note over TW, ADO: 5. resend_tasks_to_ado (Recrear tareas en ADO)
+    Main->>Hooks: resend_tasks_to_ado(identifiers)
+    Hooks->>TW: 'task <ids> export'
+    TW-->>Hooks: JSON de tareas seleccionadas
+    Hooks->>DevOps: get_workitems_batch(&ado_ids)
+    DevOps->>ADO: Valida si ya existen en ADO
+    ADO-->>DevOps: IDs existentes
+    loop Para cada tarea no existente en ADO
+        Hooks->>Util: unlink_task_from_ado(&mut task)
+        Hooks->>Util: create_in_ado(task)
+        Util->>DevOps: newdevops(...)
+        DevOps->>ADO: POST /_apis/wit/workitems/$Task
+        ADO-->>DevOps: Nuevo ID y Link
+    end
+    Hooks->>TW: 'task import' con nuevas anotaciones y UDA
+    end
+
+    %% ==========================================
+    %% 6. Uso cruzado: get_taskwarrior_ado_ids en devops.rs
+    %% ==========================================
+    rect rgb(235, 245, 255)
+    note over Main, TW: 6. Uso de get_taskwarrior_ado_ids fuera de los hooks (en devops.rs)
+    Main->>DevOps: lsdevops(..., exclude_tw: true, ...)
+    DevOps->>Hooks: get_taskwarrior_ado_ids()
+    Hooks->>TW: Ejecuta 'task export'
+    TW-->>Hooks: JSON de todas las tareas
+    Hooks-->>DevOps: HashSet<i64> (IDs de ADO en Taskwarrior)
+    DevOps->>DevOps: Filtra los work items para excluir los ya importados
+    DevOps->>ADO: Consulta y muestra solo work items no importados
+    end
