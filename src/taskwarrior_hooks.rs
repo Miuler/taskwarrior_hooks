@@ -545,6 +545,21 @@ pub fn on_add(raw_input: &str) -> crate::Result<String> {
     if raw_input.trim().is_empty() {
         return Ok(EMPTY.to_string());
     }
+
+    use std::io::stdin;
+    use task_hookrs::task::{Task, TW26};
+    use task_hookrs::import::import;
+
+    if let Ok(tasks) = import::<TW26, _>(stdin()) {
+        for task in tasks {
+            println!("Task: {}, entered {:?} is {} -> {}",
+                     task.uuid(),
+                     task.entry(),
+                     task.status(),
+                     task.description());
+        }
+    }
+
     let task: Value = serde_json::from_str(raw_input)?;
     info!("# ============================================");
     info!("{}", serde_json::to_string_pretty(&task)?);
