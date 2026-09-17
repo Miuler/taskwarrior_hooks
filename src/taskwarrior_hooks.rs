@@ -548,7 +548,7 @@ pub fn on_add(raw_input: &str) -> crate::Result<String> {
 
     use std::io::stdin;
     use task_hookrs::import::import;
-    use task_hookrs::task::{TW26, Task};
+    use task_hookrs::task::TW26;
 
     if let Ok(tasks) = import::<TW26, _>(stdin()) {
         for task in tasks {

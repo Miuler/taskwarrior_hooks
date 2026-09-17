@@ -27,6 +27,10 @@ fn cli_styles() -> clap::builder::Styles {
     styles = cli_styles()
 )]
 struct Cli {
+    /// Activar modo verbose con nivel de logs DEBUG
+    #[arg(short, long, global = true)]
+    verbose: bool,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -89,9 +93,6 @@ enum DevopsSubcommand {
         /// Mostrar salida en formato JSON
         #[arg(short, long)]
         json: bool,
-        /// Verbose
-        #[arg(short, long)]
-        verbose: bool,
     },
     /// Crear un work item tipo Task
     New {
@@ -108,9 +109,6 @@ enum DevopsSubcommand {
         due_date: String,
         /// Ids de work items padre (relación Parent)
         rel_ids: Vec<String>,
-        /// Verbose
-        #[arg(short, long)]
-        verbose: bool,
     },
     /// Actualizar el estado de un work item
     Updatestate {
@@ -136,13 +134,6 @@ fn read_stdin() -> String {
 }
 
 fn main() {
-    let logger =
-        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).build();
-    let level = logger.filter();
-    let multi = MultiProgress::new();
-
-    LogWrapper::new(multi.clone(), logger).try_init().unwrap();
-    log::set_max_level(level);
     let mut args: Vec<String> = std::env::args().collect();
     let exe_name = std::path::Path::new(&args[0])
         .file_name()
@@ -171,6 +162,30 @@ fn main() {
 
     let cli = Cli::parse_from(args);
 
+    let mut builder = if cli.verbose {
+        let mut b =
+            env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("debug"));
+        if let Ok(rust_log) = std::env::var("RUST_LOG") {
+            if let Ok(user_level) = rust_log.parse::<log::LevelFilter>() {
+                if user_level < log::LevelFilter::Debug {
+                    b.filter_level(log::LevelFilter::Debug);
+                }
+            }
+        } else {
+            b.filter_level(log::LevelFilter::Debug);
+        }
+        b
+    } else {
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+    };
+
+    let logger = builder.build();
+    let level = logger.filter();
+    let multi = MultiProgress::new();
+
+    LogWrapper::new(multi.clone(), logger).try_init().unwrap();
+    log::set_max_level(level);
+
     let result = match cli.command {
         Command::Devops { subcommand } => match subcommand {
             DevopsSubcommand::Ls {
@@ -179,8 +194,7 @@ fn main() {
                 transposed,
                 exclude_tw,
                 json,
-                verbose,
-            } => lsdevops(id, long, transposed, exclude_tw, json, verbose),
+            } => lsdevops(id, long, transposed, exclude_tw, json, cli.verbose),
             DevopsSubcommand::New {
                 titulo,
                 descripcion,
@@ -188,7 +202,6 @@ fn main() {
                 tags,
                 due_date,
                 rel_ids,
-                verbose,
             } => newdevops(
                 &titulo,
                 &descripcion,
@@ -196,7 +209,7 @@ fn main() {
                 &tags,
                 &due_date,
                 &rel_ids,
-                verbose,
+                cli.verbose,
             )
             .map(|val| {
                 if let Ok(pretty) = serde_json::to_string_pretty(&val) {

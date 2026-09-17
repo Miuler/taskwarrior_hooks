@@ -6,31 +6,58 @@ use log::{debug, info};
 use reqwest::Method;
 use serde_json::{Value, json};
 
-const AUTHORIZATION: &str = "Basic ***REMOVED***";
 pub const ORG: &str = "Kyndryl";
 pub const PROJECT: &str = "BCP%20AS-41%20Transformation%20Mainframe";
 
-/// Envía una petición y devuelve (status, body como JSON). No falla por status
-/// de error (equivalente a `http ... -e -f` de nushell).
+/// Envía una petición y devuelve (status, body como JSON).
 fn send(
     method: Method,
     url: &str,
     content_type: &str,
     body: String,
 ) -> crate::Result<(u16, Value)> {
-    let res = reqwest::blocking::Client::new()
+    debug!("HTTP {} {}", method, url);
+    let auth_val = std::env::var("AZURE_DEVOPS_PAT")
+        .or_else(|_| std::env::var("ADO_PAT"))
+        .map_err(|_| {
+            "Falta el PAT de Azure DevOps: define la variable de entorno AZURE_DEVOPS_PAT (o ADO_PAT)."
+        })?;
+    if auth_val.trim().is_empty() {
+        return Err(
+            "La variable de entorno AZURE_DEVOPS_PAT / ADO_PAT está vacía.".into(),
+        );
+    }
+
+    let mut req = reqwest::blocking::Client::new()
         .request(method, url)
-        .header("Authorization", AUTHORIZATION)
-        .header("Content-Type", content_type)
-        .body(body)
-        .send()?;
+        .header("Content-Type", content_type);
+
+    if auth_val.starts_with("Basic ") {
+        req = req.header("Authorization", auth_val);
+    } else {
+        req = req.basic_auth("", Some(auth_val));
+    }
+
+    let res = req.body(body).send()?;
     let status = res.status().as_u16();
     let text = res.text()?;
+    debug!("HTTP status: {}, response: {}", status, text);
+
+    if status == 401 || status == 203 || text.contains("Azure DevOps Services | Sign In") {
+        return Err("Error de autenticación (status 401/203): Falta iniciar sesión o credenciales inválidas/expiradas en Azure DevOps.".into());
+    }
+    if text.trim_start().starts_with("<!DOCTYPE html") || text.trim_start().starts_with("<html") {
+        return Err("Error de autenticación: Azure DevOps devolvió una página HTML de inicio de sesión en lugar de datos JSON. Verifica tu PAT / credenciales.".into());
+    }
+
     let body = serde_json::from_str(&text).unwrap_or(Value::Null);
     Ok((status, body))
 }
 
 fn check_ado_error_response(status: u16, body: &Value) -> Result<(), String> {
+    if status == 401 || status == 203 {
+        return Err("Error de autenticación (status 401/203): Falta iniciar sesión o credenciales inválidas/expiradas en Azure DevOps.".to_string());
+    }
     if status == 404 {
         return Err("ADO_WORKITEM_DELETED".to_string());
     }
