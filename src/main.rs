@@ -4,10 +4,10 @@ mod taskwarrior_hooks;
 use crate::devops::{addhistorydevops, lsdevops, newdevops, updatedevops, updatestatedevops};
 use crate::taskwarrior_hooks::{on_add, on_modify};
 use clap::{Parser, Subcommand};
-use std::io::{self, Read};
 use indicatif::MultiProgress;
 use indicatif_log_bridge::LogWrapper;
 use log::{error, info};
+use std::io::{self, Read};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -137,14 +137,11 @@ fn read_stdin() -> String {
 
 fn main() {
     let logger =
-        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
-            .build();
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).build();
     let level = logger.filter();
     let multi = MultiProgress::new();
 
-    LogWrapper::new(multi.clone(), logger)
-        .try_init()
-        .unwrap();
+    LogWrapper::new(multi.clone(), logger).try_init().unwrap();
     log::set_max_level(level);
     let mut args: Vec<String> = std::env::args().collect();
     let exe_name = std::path::Path::new(&args[0])
@@ -176,31 +173,54 @@ fn main() {
 
     let result = match cli.command {
         Command::Devops { subcommand } => match subcommand {
-            DevopsSubcommand::Ls { id, long, transposed, exclude_tw, json, verbose } => lsdevops(id, long, transposed, exclude_tw, json, verbose),
-            DevopsSubcommand::New { titulo, descripcion, asignado, tags, due_date, rel_ids, verbose } => {
-                newdevops(&titulo, &descripcion, &asignado, &tags, &due_date, &rel_ids, verbose)
-                    .map(|val| {
-                        if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-                            info!("{pretty}");
-                        }
-                    })
-            }
+            DevopsSubcommand::Ls {
+                id,
+                long,
+                transposed,
+                exclude_tw,
+                json,
+                verbose,
+            } => lsdevops(id, long, transposed, exclude_tw, json, verbose),
+            DevopsSubcommand::New {
+                titulo,
+                descripcion,
+                asignado,
+                tags,
+                due_date,
+                rel_ids,
+                verbose,
+            } => newdevops(
+                &titulo,
+                &descripcion,
+                &asignado,
+                &tags,
+                &due_date,
+                &rel_ids,
+                verbose,
+            )
+            .map(|val| {
+                if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+                    info!("{pretty}");
+                }
+            }),
             DevopsSubcommand::Updatestate { id, estado } => {
-                updatestatedevops(id, &estado)
-                    .map(|val| {
-                        if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-                            info!("{pretty}");
-                        }
-                    })
+                updatestatedevops(id, &estado).map(|val| {
+                    if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+                        info!("{pretty}");
+                    }
+                })
             }
-            DevopsSubcommand::Update { id, titulo, descripcion, tags, due_date } => {
-                updatedevops(id, &titulo, &descripcion, &tags, &due_date, &[])
-                    .map(|val| {
-                        if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-                            info!("{pretty}");
-                        }
-                    })
-            }
+            DevopsSubcommand::Update {
+                id,
+                titulo,
+                descripcion,
+                tags,
+                due_date,
+            } => updatedevops(id, &titulo, &descripcion, &tags, &due_date, &[]).map(|val| {
+                if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+                    info!("{pretty}");
+                }
+            }),
         },
         Command::Task { subcommand } => match subcommand {
             TaskSubcommand::OnModify => {
@@ -215,22 +235,15 @@ fn main() {
                 let target = if ids.is_empty() { None } else { Some(ids) };
                 crate::taskwarrior_hooks::import_missing_tasks(target)
             }
-            TaskSubcommand::Regularize => {
-                crate::taskwarrior_hooks::regularize_tasks()
-            }
-            TaskSubcommand::Validate => {
-                crate::taskwarrior_hooks::validate_tasks_existence()
-            }
-            TaskSubcommand::Resend { ids } => {
-                crate::taskwarrior_hooks::resend_tasks_to_ado(ids)
-            }
+            TaskSubcommand::Regularize => crate::taskwarrior_hooks::regularize_tasks(),
+            TaskSubcommand::Validate => crate::taskwarrior_hooks::validate_tasks_existence(),
+            TaskSubcommand::Resend { ids } => crate::taskwarrior_hooks::resend_tasks_to_ado(ids),
             TaskSubcommand::Addhistory { id, history } => {
-                addhistorydevops(id, &history)
-                    .map(|val| {
-                        if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-                            info!("{pretty}");
-                        }
-                    })
+                addhistorydevops(id, &history).map(|val| {
+                    if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+                        info!("{pretty}");
+                    }
+                })
             }
         },
     };
@@ -240,4 +253,3 @@ fn main() {
         std::process::exit(1);
     }
 }
-

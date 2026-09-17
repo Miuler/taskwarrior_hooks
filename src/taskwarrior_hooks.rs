@@ -547,16 +547,18 @@ pub fn on_add(raw_input: &str) -> crate::Result<String> {
     }
 
     use std::io::stdin;
-    use task_hookrs::task::{Task, TW26};
     use task_hookrs::import::import;
+    use task_hookrs::task::{TW26, Task};
 
     if let Ok(tasks) = import::<TW26, _>(stdin()) {
         for task in tasks {
-            println!("Task: {}, entered {:?} is {} -> {}",
-                     task.uuid(),
-                     task.entry(),
-                     task.status(),
-                     task.description());
+            info!(
+                "Task: {}, entered {:?} is {} -> {}",
+                task.uuid(),
+                task.entry(),
+                task.status(),
+                task.description()
+            );
         }
     }
 

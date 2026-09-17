@@ -2,9 +2,9 @@
 // HTTP
 // ---------------------------------------------------------------------------
 
-use log::info;
+use log::{debug, info};
 use reqwest::Method;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const AUTHORIZATION: &str = "Basic ***REMOVED***";
 pub const ORG: &str = "Kyndryl";
@@ -12,7 +12,12 @@ pub const PROJECT: &str = "BCP%20AS-41%20Transformation%20Mainframe";
 
 /// Envía una petición y devuelve (status, body como JSON). No falla por status
 /// de error (equivalente a `http ... -e -f` de nushell).
-fn send(method: Method, url: &str, content_type: &str, body: String) -> crate::Result<(u16, Value)> {
+fn send(
+    method: Method,
+    url: &str,
+    content_type: &str,
+    body: String,
+) -> crate::Result<(u16, Value)> {
     let res = reqwest::blocking::Client::new()
         .request(method, url)
         .header("Authorization", AUTHORIZATION)
@@ -39,14 +44,20 @@ fn check_ado_error_response(status: u16, body: &Value) -> Result<(), String> {
             return Err("ADO_WORKITEM_DELETED".to_string());
         }
         if type_key == "RuleValidationException" {
-            let msg = body.get("message").and_then(|m| m.as_str()).unwrap_or("Error de validación de regla desconocido");
+            let msg = body
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("Error de validación de regla desconocido");
             return Err(format!("Regla de ADO no cumplida: {}", msg));
         }
     }
 
     // 3. Cualquier otro error HTTP no exitoso
     if status < 200 || status >= 300 {
-        let msg = body.get("message").and_then(|m| m.as_str()).unwrap_or("Sin mensaje");
+        let msg = body
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("Sin mensaje");
         return Err(format!("Error HTTP {} de ADO: {}", status, msg));
     }
 
@@ -88,7 +99,14 @@ impl WorkItem {
     }
 }
 
-pub fn lsdevops(id: Option<i64>, long: bool, transposed: bool, exclude_tw: bool, json: bool, verbose: bool) -> crate::Result<()> {
+pub fn lsdevops(
+    id: Option<i64>,
+    long: bool,
+    transposed: bool,
+    exclude_tw: bool,
+    json: bool,
+    verbose: bool,
+) -> crate::Result<()> {
     match id {
         Some(id) => {
             if exclude_tw {
@@ -115,7 +133,13 @@ pub fn get_active_workitem_ids() -> crate::Result<Vec<i64>> {
         AND ([System.AssignedTo] = @me OR [System.ChangedBy] = @me OR [System.CreatedBy] = @me) \
         ORDER BY [System.ChangedDate] DESC";
 
-    let (_, res) = send(Method::POST, &query_url, "application/json", json!({ "query": wiql }).to_string())?;
+    let (status, res) = send(
+        Method::POST,
+        &query_url,
+        "application/json",
+        json!({ "query": wiql }).to_string(),
+    )?;
+    debug!("status: {}", status);
     let ids: Vec<i64> = res["workItems"]
         .as_array()
         .map(|items| items.iter().filter_map(|wi| wi["id"].as_i64()).collect())
@@ -134,11 +158,22 @@ pub fn get_workitems_batch(ids: &[i64]) -> crate::Result<Value> {
         ],
         "errorPolicy": "Omit"
     });
-    let (_, items_res) = send(Method::POST, &items_url, "application/json", body.to_string())?;
+    let (_, items_res) = send(
+        Method::POST,
+        &items_url,
+        "application/json",
+        body.to_string(),
+    )?;
     Ok(items_res)
 }
 
-pub fn lsdevops_all(long: bool, transposed: bool, exclude_tw: bool, json: bool, verbose: bool) -> crate::Result<()> {
+pub fn lsdevops_all(
+    long: bool,
+    transposed: bool,
+    exclude_tw: bool,
+    json: bool,
+    verbose: bool,
+) -> crate::Result<()> {
     let mut ids = get_active_workitem_ids()?;
 
     if exclude_tw {
@@ -148,11 +183,19 @@ pub fn lsdevops_all(long: bool, transposed: bool, exclude_tw: bool, json: bool, 
 
     if !ids.is_empty() {
         lsdevops_by_id(&ids, transposed, long, json, verbose)?;
+    } else {
+        info!("No active work items found");
     }
     Ok(())
 }
 
-pub fn lsdevops_by_id(ids: &[i64], transposed: bool, long: bool, json: bool, verbose: bool) -> crate::Result<()> {
+pub fn lsdevops_by_id(
+    ids: &[i64],
+    transposed: bool,
+    long: bool,
+    json: bool,
+    verbose: bool,
+) -> crate::Result<()> {
     let items_url = format!("https://dev.azure.com/{ORG}/_apis/wit/workitemsbatch?api-version=7.1");
 
     let body = json!({
@@ -163,7 +206,12 @@ pub fn lsdevops_by_id(ids: &[i64], transposed: bool, long: bool, json: bool, ver
             "System.CreatedDate"
         ]
     });
-    let (_, items_res) = send(Method::POST, &items_url, "application/json", body.to_string())?;
+    let (_, items_res) = send(
+        Method::POST,
+        &items_url,
+        "application/json",
+        body.to_string(),
+    )?;
     if verbose {
         info!("response: {items_res}");
     }
@@ -215,9 +263,28 @@ pub fn lsdevops_by_id(ids: &[i64], transposed: bool, long: bool, json: bool, ver
     }
 
     let columns: &[&str] = if long {
-        &["ID", "Type", "State", "AssignedTo", "Tags", "CreatedDate", "ChangedDate", "Title", "Link", "History"]
+        &[
+            "ID",
+            "Type",
+            "State",
+            "AssignedTo",
+            "Tags",
+            "CreatedDate",
+            "ChangedDate",
+            "Title",
+            "Link",
+            "History",
+        ]
     } else {
-        &["ID", "State", "CreatedDate", "AssignedTo", "Title", "Type", "Tags"]
+        &[
+            "ID",
+            "State",
+            "CreatedDate",
+            "AssignedTo",
+            "Title",
+            "Type",
+            "Tags",
+        ]
     };
     let rows: Vec<Vec<String>> = full_data
         .iter()
@@ -225,7 +292,13 @@ pub fn lsdevops_by_id(ids: &[i64], transposed: bool, long: bool, json: bool, ver
             let pairs = item.pairs();
             columns
                 .iter()
-                .map(|col| pairs.iter().find(|(k, _)| k == col).map(|(_, v)| v.clone()).unwrap_or_default())
+                .map(|col| {
+                    pairs
+                        .iter()
+                        .find(|(k, _)| k == col)
+                        .map(|(_, v)| v.clone())
+                        .unwrap_or_default()
+                })
                 .collect()
         })
         .collect();
@@ -246,7 +319,8 @@ pub fn newdevops(
     rel_ids: &[String],
     verbose: bool,
 ) -> crate::Result<Value> {
-    let url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workitems/$Task?api-version=7.1");
+    let url =
+        format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workitems/$Task?api-version=7.1");
 
     let mut body = vec![
         json!({"op": "add", "path": "/fields/System.Title", "value": titulo}),
@@ -280,21 +354,38 @@ pub fn newdevops(
     }
     info!("body: {:?}", body);
 
-    let (status, res) = send(Method::POST, &url, "application/json-patch+json", Value::Array(body.clone()).to_string())?;
+    let (status, res) = send(
+        Method::POST,
+        &url,
+        "application/json-patch+json",
+        Value::Array(body.clone()).to_string(),
+    )?;
 
     let res = if status < 200 || status >= 300 {
         if !rel_ids.is_empty() {
-            info!("Warning: Failed to create task with relations (status {}). Retrying without relations...", status);
-            body.retain(|item| {
-                item.get("path").and_then(|p| p.as_str()) != Some("/relations/-")
-            });
-            let (status_no_rel, res_no_rel) = send(Method::POST, &url, "application/json-patch+json", Value::Array(body).to_string())?;
+            info!(
+                "Warning: Failed to create task with relations (status {}). Retrying without relations...",
+                status
+            );
+            body.retain(|item| item.get("path").and_then(|p| p.as_str()) != Some("/relations/-"));
+            let (status_no_rel, res_no_rel) = send(
+                Method::POST,
+                &url,
+                "application/json-patch+json",
+                Value::Array(body).to_string(),
+            )?;
             if status_no_rel < 200 || status_no_rel >= 300 {
-                return Err(format!("Failed to create task: status {} response {}", status_no_rel, res_no_rel).into());
+                return Err(format!(
+                    "Failed to create task: status {} response {}",
+                    status_no_rel, res_no_rel
+                )
+                .into());
             }
             res_no_rel
         } else {
-            return Err(format!("Failed to create task: status {} response {}", status, res).into());
+            return Err(
+                format!("Failed to create task: status {} response {}", status, res).into(),
+            );
         }
     } else {
         res
@@ -319,24 +410,36 @@ pub fn newdevops(
 // ---------------------------------------------------------------------------
 
 pub fn updatestatedevops(id: i64, estado: &str) -> crate::Result<Value> {
-    let url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workitems/{id}?api-version=7.1");
+    let url =
+        format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workitems/{id}?api-version=7.1");
 
     let body = json!([{"op": "add", "path": "/fields/System.State", "value": estado}]);
 
     info!("Actualizando ADO ID {id} al estado: {estado}...");
 
-    let (status, res) = send(Method::PATCH, &url, "application/json-patch+json", body.to_string())?;
+    let (status, res) = send(
+        Method::PATCH,
+        &url,
+        "application/json-patch+json",
+        body.to_string(),
+    )?;
     info!("response: {res}");
 
     if let Err(e) = check_ado_error_response(status, &res) {
         if estado == "Done" {
-            let get_url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workitems/{id}?api-version=7.1");
-            if let Ok((get_status, get_res)) = send(Method::GET, &get_url, "application/json", String::new()) {
+            let get_url = format!(
+                "https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workitems/{id}?api-version=7.1"
+            );
+            if let Ok((get_status, get_res)) =
+                send(Method::GET, &get_url, "application/json", String::new())
+            {
                 if check_ado_error_response(get_status, &get_res).is_ok() {
                     if let Some(current_state) = get_res["fields"]["System.State"].as_str() {
                         let final_states = ["Closed"];
                         if final_states.contains(&current_state) {
-                            info!("ADO ID {id} ya está en un estado final ({current_state}). Omitiendo error de actualización.");
+                            info!(
+                                "ADO ID {id} ya está en un estado final ({current_state}). Omitiendo error de actualización."
+                            );
                             let summary = json!({"ID": id, "State": current_state});
                             return Ok(summary);
                         }
@@ -355,8 +458,16 @@ pub fn updatestatedevops(id: i64, estado: &str) -> crate::Result<Value> {
 // updatedevops
 // ---------------------------------------------------------------------------
 
-pub fn updatedevops(id: i64, titulo: &str, descripcion: &str, tags: &str, due_date: &str, related_ids: &[String]) -> crate::Result<Value> {
-    let url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workitems/{id}?api-version=7.1");
+pub fn updatedevops(
+    id: i64,
+    titulo: &str,
+    descripcion: &str,
+    tags: &str,
+    due_date: &str,
+    related_ids: &[String],
+) -> crate::Result<Value> {
+    let url =
+        format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workitems/{id}?api-version=7.1");
 
     let mut body = vec![
         json!({"op": "add", "path": "/fields/System.Title", "value": titulo}),
@@ -385,7 +496,12 @@ pub fn updatedevops(id: i64, titulo: &str, descripcion: &str, tags: &str, due_da
     info!("Actualizando ADO ID {id} con la nueva descripción y datos...");
     info!("body: {:?}", body);
 
-    let (status, res) = send(Method::PATCH, &url, "application/json-patch+json", Value::Array(body).to_string())?;
+    let (status, res) = send(
+        Method::PATCH,
+        &url,
+        "application/json-patch+json",
+        Value::Array(body).to_string(),
+    )?;
     info!("response: {res}");
 
     if let Err(e) = check_ado_error_response(status, &res) {
@@ -405,7 +521,9 @@ pub fn updatedevops(id: i64, titulo: &str, descripcion: &str, tags: &str, due_da
 // ---------------------------------------------------------------------------
 
 pub fn addhistorydevops(id: i64, history: &str) -> crate::Result<Value> {
-    let url = format!("https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workItems/{id}/comments?api-version=7.1-preview.3");
+    let url = format!(
+        "https://dev.azure.com/{ORG}/{PROJECT}/_apis/wit/workItems/{id}/comments?api-version=7.1-preview.3"
+    );
     let json_body = json!({"text": history}).to_string();
 
     info!("url: {url}");
@@ -472,7 +590,12 @@ fn print_table(headers: &[&str], rows: &[Vec<String>]) {
         let padded: Vec<String> = cells
             .iter()
             .zip(&widths)
-            .map(|(cell, w)| format!("{cell:<width$}", width = w + cell.len() - cell.chars().count()))
+            .map(|(cell, w)| {
+                format!(
+                    "{cell:<width$}",
+                    width = w + cell.len() - cell.chars().count()
+                )
+            })
             .collect();
         println!("| {} |", padded.join(" | "));
     };
